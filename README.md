@@ -2,6 +2,8 @@
 
 **Learn the hopak, move by move, with a 3D dancer.**
 
+<p align="center"><img src="docs/squat-kicks.gif" width="880" alt="Hopak Trainer showing squat kicks with a deep straddle: the 3D dancer kicks from a low squat, with fading afterimages and numbered footprints, beside the app's playback controls."></p>
+
 ▶ **Open the app: <https://vibezzzcoder.github.io/hopak-trainer/>**. It runs in the browser on phones,
 tablets and computers, in portrait or landscape, by touch or mouse. Nothing to install,
 no account, free.
@@ -12,6 +14,8 @@ whole dance, the solos, the duets and the group steps, as a 3D dancer you can tu
 down and follow.
 
 ## What you can do
+
+<p align="center"><img src="docs/desktop-and-phone.png" width="800" alt="The app on a computer and on a phone: the same squat kick, with the move list, playback speed, Follow along and view buttons."></p>
 
 - **Pick any move** from the list, in English with the Ukrainian name where one is known.
 - **Turn the dancer** by dragging, and zoom in. See a step from the front, the side or above.
