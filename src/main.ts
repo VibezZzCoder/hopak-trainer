@@ -1,0 +1,964 @@
+// SPDX-FileCopyrightText: © 2026 Edwin RodMen <https://github.com/VibezZzCoder>
+// SPDX-License-Identifier: LicenseRef-HopakTrainer
+// Hopak Trainer, created by Edwin RodMen. YouTube: https://www.youtube.com/@EdwinRodMen
+// Source: https://github.com/VibezZzCoder/hopak-trainer
+// Free to use and share unchanged with the credits intact; no selling, rebranding or reuse. See LICENSE.
+import * as T from 'three';
+import { LOOKS, LOOK_ORDER, MATS, FLOOR_R, floorTexture, type LookId } from './looks';
+import { Figure, type Group } from './figure';
+import { Trail, KeyGhosts } from './trail';
+import { Ribbons, Footprints, buildTracks, type Tracks, type RibbonPart } from './paths';
+import { MOVES, TOTAL_MOVES, makePose, samplePose } from './moves';
+import { blendPose, copyPose, shiftPose } from './blend';
+import type { LoopDef, Move, Pose } from './types';
+import { initTitle } from './title';
+import { initFilm } from './film';
+import { FollowMusic, renderOffline } from './followmusic';
+import * as FL from './follow';
+
+const $ = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E;
+const stage = $('stage'), canvas = $<HTMLCanvasElement>('view');
+type TrailKind = 'after' | 'poses' | 'ribbons' | 'prints' | 'next';
+const TRAIL_KINDS: TrailKind[] = ['after', 'poses', 'ribbons', 'prints', 'next'];
+const RIBBON_PARTS: RibbonPart[] = ['hands', 'feet', 'head', 'hips'];
+
+function start() {
+  let renderer: T.WebGLRenderer;
+  try {
+    renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+  } catch (err) {
+    noViewer();
+    return;
+  }
+
+  // ---------- State ----------
+  const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+  const state = {
+    look: 'folk' as LookId, playing: !reduce, speed: 1, highlight: null as Group | null, mirror: false,
+    move: MOVES[0] as Move, loop: MOVES[0].loops[0] as LoopDef, t: 0, hold: 0, film: false, touched: false,
+    // Follow along: every move in order, each repeated a few times, for dancing the whole thing as a workout.
+    follow: false, reps: 0, repTarget: 2, workout: 0, fs: null as FL.FollowSim | null,
+    // Trails: each kind has its own switch. Ribbons are drawn for the chosen parts of the body only.
+    // Afterimages start off (a first-time viewer reads the figure more easily without them); key poses start on.
+    trails: { after: false, poses: true, ribbons: false, prints: true, next: false } as Record<TrailKind, boolean>,
+    parts: { hands: true, feet: true, head: false, hips: false } as Record<RibbonPart, boolean>,
+  };
+  try {
+    // The costume became the default look in build 30: everyone sees it once, then their own choice is kept again.
+    const saved = localStorage.getItem('hopak-look') as LookId | null;
+    if (saved && Object.prototype.hasOwnProperty.call(LOOKS, saved) && localStorage.getItem('hopak-look-v') === '2') state.look = saved;
+    localStorage.setItem('hopak-look-v', '2');
+    const tr = JSON.parse(localStorage.getItem('hopak-trails') || 'null');
+    // Build 46 changed the defaults (afterimages off, key poses on): everyone sees them once, then their own choice is kept.
+    const trNew = localStorage.getItem('hopak-trails-v') !== '2';
+    localStorage.setItem('hopak-trails-v', '2');
+    if (tr) {
+      for (const k of TRAIL_KINDS) {
+        if (trNew && (k === 'after' || k === 'poses')) continue;
+        if (typeof tr.trails?.[k] === 'boolean') state.trails[k] = tr.trails[k];
+      }
+      for (const k of RIBBON_PARTS) if (typeof tr.parts?.[k] === 'boolean') state.parts[k] = tr.parts[k];
+    }
+  } catch (err) { /* storage is optional */ }
+
+  // ---------- Scene ----------
+  const scene = new T.Scene();
+  const cam = new T.PerspectiveCamera(32, 1, 0.1, 80);
+  renderer.autoClear = false;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = T.PCFSoftShadowMap;
+  renderer.shadowMap.autoUpdate = false;
+
+  const hemi = new T.HemisphereLight(0xffffff, 0xffffff, 1);
+  const key = new T.DirectionalLight(0xffffff, 1);
+  const rim = new T.DirectionalLight(0xffffff, 1);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  const sc = key.shadow.camera;
+  sc.left = -2.4; sc.right = 2.4; sc.top = 2.4; sc.bottom = -2.4; sc.near = 0.5; sc.far = 16;
+  key.shadow.bias = -0.0006;
+  for (const o of [hemi, key, rim, key.target]) { o.layers.enableAll(); scene.add(o); }
+
+  const floorMat = new T.MeshBasicMaterial({ color: 0xffffff });
+  const floor = new T.Mesh(new T.CircleGeometry(FLOOR_R, 72), floorMat);
+  floor.rotation.x = -Math.PI / 2;
+  scene.add(floor);
+  const shadowMat = new T.ShadowMaterial({ opacity: 0.2 });
+  const shadowPlane = new T.Mesh(new T.PlaneGeometry(9, 9), shadowMat);
+  shadowPlane.rotation.x = -Math.PI / 2;
+  shadowPlane.position.y = 0.003;
+  shadowPlane.receiveShadow = true;
+  scene.add(shadowPlane);
+  const floorTex: Partial<Record<LookId, T.Texture>> = {};
+
+  const figure = new Figure();
+  scene.add(figure.root);
+  const cur = makePose(), ghostPose = makePose();
+
+  /** Dance time for a moment before the present, following the loop that is playing. */
+  function loopTime(t: number) {
+    const L = state.loop;
+    if (!L.inPlace) return Math.min(L.t1, Math.max(L.t0, t));
+    const d = L.t1 - L.t0;
+    return L.t0 + ((((t - L.t0) % d) + d) % d);
+  }
+  const sampleOpts = () => ({ mirror: state.mirror, loop: state.loop });
+  // Loop seams. The last pose of a repeat and the first pose of the next are never quite the same, and a snap
+  // between them reads as a glitch. So just before a repeat starts again the body turns toward its first pose:
+  // a loop that runs straight on blends into the moments before its start (so the motion carries on), and a
+  // loop that rests on its last pose turns toward the first one on the spot while it rests.
+  const seamA = makePose(), seamB = makePose();
+  let seamOn = true;      // QA scripts switch it off to measure the snap it removes
+  const smooth = (x: number) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
+  function seamAt(): { k: number; tb: number; inPlace: boolean } | null {
+    const L = state.loop, fs = state.follow ? state.fs : null, len = L.t1 - L.t0;
+    if (!state.playing || len <= 0) return null;
+    if (fs) {
+      if (fs.kind === 'rest' && !fs.thenCount && state.t >= L.t1 - 1e-6) {
+        const W = Math.min(0.3, fs.restLen);
+        return W > 0 && fs.left < W ? { k: smooth(1 - fs.left / W), tb: L.t0, inPlace: true } : null;
+      }
+      if (fs.kind !== 'dance' || !FL.runsOn(state.move, L) || fs.reps >= fs.target - 1) return null;
+    } else if (!L.inPlace) {
+      const W = 0.35;
+      return state.hold > 0 && state.hold < W ? { k: smooth(1 - state.hold / W), tb: L.t0, inPlace: true } : null;
+    }
+    const w = seamWidth(L), into = state.t - (L.t1 - w);
+    if (into <= 0) return null;
+    const back = L.t0 - (L.t1 - state.t);
+    return { k: smooth(into / w), tb: back >= 0 ? back : L.t0, inPlace: false };
+  }
+  /** Dance seconds a straight-on loop takes to turn its end into its start: longer when the two are far apart,
+   *  so no joint moves faster across the seam than it does in the dance itself. */
+  const seamWidths = new Map<string, number>();
+  function seamWidth(L: LoopDef) {
+    const key = state.move.id + '|' + L.id + '|' + state.mirror;
+    let w = seamWidths.get(key);
+    if (w === undefined) {
+      samplePose(state.move, L.t1, seamA, sampleOpts()); samplePose(state.move, L.t0, seamB, sampleOpts());
+      let d = 0;
+      for (let s = 0; s < 2; s++) for (const k of ['ha', 'kn', 'an', 'to'] as const) d = Math.max(d, seamA.side[s][k].distanceTo(seamB.side[s][k]));
+      w = Math.min(0.3 * (L.t1 - L.t0), 0.15 + 0.2 * Math.min(1, d / 0.5));
+      seamWidths.set(key, w);
+    }
+    return w;
+  }
+  function blendSeam(P: Pose) {
+    const s = seamOn ? seamAt() : null;
+    if (!s || s.k <= 0) return;
+    copyPose(seamA, P);
+    samplePose(state.move, s.tb, seamB, sampleOpts());
+    if (s.inPlace) shiftPose(seamB, P.pel.x - seamB.pel.x, P.pel.z - seamB.pel.z);
+    blendPose(P, seamA, seamB, s.k);
+  }
+  const poseAt = (t: number) => { samplePose(state.move, loopTime(t), ghostPose, sampleOpts()); figure.apply(ghostPose); };
+  const trail = new Trail(figure, poseAt), keyGhosts = new KeyGhosts(figure, poseAt);
+  const ribbons = new Ribbons(), footprints = new Footprints();
+  let tracks: Tracks | null = null, keyTimes: number[] = [];
+  /** Forget everything the trails have worked out (after the move, loop, mirror or costume changes). */
+  function resetTrails() { trail.reset(); keyGhosts.reset(); tracks = null; }
+  // The rug is laid where the loop is danced, and made bigger when the dancer travels further than it reaches, so
+  // a travelling move never runs off its edge. A move danced near the middle keeps the rug where it always is.
+  const RUG_REACH = 2.15;            // metres from the rug's middle that its pattern covers, at its normal size
+  const rugPose = makePose();
+  function fitRug() {
+    const L = state.loop, m = state.move, fps = m.data.fps, o = sampleOpts();
+    let x0 = Infinity, x1 = -Infinity, z0 = Infinity, z1 = -Infinity, far = 0;
+    const pts: T.Vector3[] = [];
+    for (let f = Math.floor(L.t0 * fps); f <= Math.ceil(L.t1 * fps); f++) {
+      samplePose(m, loopTime(f / fps), rugPose, o);
+      for (const q of [rugPose.side[0].to, rugPose.side[1].to, rugPose.side[0].an, rugPose.side[1].an]) {
+        x0 = Math.min(x0, q.x); x1 = Math.max(x1, q.x); z0 = Math.min(z0, q.z); z1 = Math.max(z1, q.z);
+        far = Math.max(far, Math.hypot(q.x, q.z)); pts.push(q.clone());
+      }
+    }
+    const margin = 0.35;
+    let cx = 0, cz = 0, r = far + margin;
+    if (r > RUG_REACH) {
+      cx = (x0 + x1) / 2; cz = (z0 + z1) / 2;
+      r = Math.max(...pts.map(q => Math.hypot(q.x - cx, q.z - cz))) + margin;
+    }
+    const k = Math.max(1, r / RUG_REACH);
+    floor.position.set(cx, 0, cz); floor.scale.set(k, k, 1);
+    shadowPlane.position.set(cx, 0.003, cz); shadowPlane.scale.set(k, k, 1);
+  }
+
+  // ---------- Looks ----------
+  /** The small left/right key shows whenever the figure or the trails are coloured by side. */
+  function showLegend() {
+    const lr = state.look === 'folk' ? 'red, the right is green' : state.look === 'stage' ? 'rose, the right is teal' : 'orange, the right is teal';
+    for (const id of ['miniLegend', 'legendFull']) {
+      const el = document.getElementById(id);
+      if (el) el.setAttribute('aria-label', "The dancer's left is " + lr);
+    }
+    $('miniLegend').hidden = false;          // the knees and feet are coloured by side in every look
+  }
+  const bgColor = new T.Color();
+  const SIDED_ROLES = new Set(['foot', 'jointFoot', 'hand']);
+  // Knees and feet carry the side colours in every look, so two legs folded together in a deep squat are told
+  // apart; the hands join them when the trails are coloured by side.
+  const ALWAYS_SIDED = new Set(['foot', 'jointFoot', 'jointKnee']);
+  function applyMaterials() {
+    const L = LOOKS[state.look], M = MATS[state.look];
+    // Left and right carry the same two colours on ribbons, footprints and the figure's own hands and feet.
+    const sided = state.trails.ribbons || state.trails.prints || state.trails.next;
+    for (const p of figure.parts) {
+      const isJoint = p.role.startsWith('joint');
+      const dressed = state.look === 'folk';
+      // Hip balls wear the body colour outside the costume: a darker dome on each side of the seat read badly from behind.
+      let mat = dressed ? M[p.dress] : p.tone ? M[p.tone] : isJoint && p.role !== 'jointLeg' ? M.joint : M.body;
+      let wire = M.wire;
+      if (state.highlight && p.role !== 'face') {        // the eyes and brows stay, so the face still reads
+        if (p.group === state.highlight) { if (!L.keepColours) mat = M.hi; wire = M.wireHi; }
+        else { mat = M.dim; wire = M.wireDim; }
+      }
+      // The costume carries left and right all the time (boots and embroidery), so its skin stays skin.
+      if (!dressed && p.side >= 0 && (ALWAYS_SIDED.has(p.role) || sided && SIDED_ROLES.has(p.role)) && !(state.highlight && p.group !== state.highlight)) {
+        mat = M[p.side ? 'left' : 'right'];
+        wire = M[p.side ? 'wireLeft' : 'wireRight'] ?? wire;
+      }
+      p.mesh.material = mat;
+      p.wire.visible = L.wire && p.role !== 'face';
+      if (L.wire) p.wire.material = wire;
+      p.mesh.castShadow = !L.wire && p.role !== 'face';      // the face's small parts add nothing to the shadow
+    }
+    figure.setCostume(state.look === 'folk');
+    showLegend();
+    resetTrails();
+  }
+  function applyLook() {
+    const L = LOOKS[state.look];
+    document.documentElement.setAttribute('data-look', state.look);
+    bgColor.setHex(L.bg);
+    floorTex[state.look] ??= floorTexture(state.look, renderer.capabilities.getMaxAnisotropy());
+    floorMat.map = floorTex[state.look]!; floorMat.needsUpdate = true;
+    hemi.color.setHex(L.hemi[0]); hemi.groundColor.setHex(L.hemi[1]); hemi.intensity = L.hemi[2];
+    key.color.setHex(L.key[0]); key.intensity = L.key[1];
+    rim.visible = !!L.rim;
+    if (L.rim) { rim.color.setHex(L.rim[0]); rim.intensity = L.rim[1]; rim.position.fromArray(L.rim[2]); }
+    shadowPlane.visible = L.shadow > 0; shadowMat.opacity = L.shadow;
+    trail.setBlending(L.ghost.add); keyGhosts.setBlending(L.ghost.add);
+    applyMaterials();
+    for (const k of LOOK_ORDER) $('look-' + k).setAttribute('aria-pressed', String(k === state.look));
+    try { localStorage.setItem('hopak-look', state.look); } catch (err) { /* optional */ }
+  }
+
+  // ---------- Camera ----------
+  const HOME = { az: 0.5, pol: 1.36, zoom: 1 };
+  const view = { az: HOME.az, pol: HOME.pol, zoom: 1, taz: HOME.az, tpol: HOME.pol, tzoom: 1 };
+  const target = new T.Vector3(0, 1.2, 0);
+  let targetY = 1.2;          // height the camera looks at: lower for moves danced in a squat
+  const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
+  function goTo(az: number, pol: number, zoom: number) {
+    view.taz = az + 2 * Math.PI * Math.round((view.taz - az) / (2 * Math.PI));
+    view.tpol = pol; view.tzoom = zoom;
+  }
+  /** Distance that keeps a dancer, with jumps, kicks and travel toward the camera, inside the free part of the view. */
+  function fitDist() {
+    const v = T.MathUtils.degToRad(32) / 2, h = Math.atan(Math.tan(v) * cam.aspect);
+    return Math.max(1.6 / Math.sin(v), 1.15 / Math.sin(h));
+  }
+  // The part of the view not covered by the move name above and the caption below. The figure is framed in it.
+  const free = { w: 1, h: 1, top: 0, bottom: 0 };
+  function applyProjection() {
+    if (state.film) { cam.clearViewOffset(); cam.aspect = free.w / free.h; }
+    else {
+      const fh = Math.max(1, free.h - free.top - free.bottom);
+      cam.fov = 32; cam.aspect = free.w / fh;
+      cam.setViewOffset(free.w, fh, 0, -free.top, free.w, free.h);
+    }
+    cam.updateProjectionMatrix();
+  }
+  function setFilm(on: boolean) {
+    state.film = on;
+    $('view-film').setAttribute('aria-pressed', String(on));
+    if (on) markView(null);
+    applyProjection();
+  }
+  /** Mark which preset view is showing; any drag or zoom by hand clears it. */
+  function markView(name: string | null) {
+    for (const n of ['angle', 'front', 'side', 'top']) $('view-' + n).setAttribute('aria-pressed', String(n === name));
+  }
+  const pts = new Map<number, { x: number; y: number }>();
+  let pinch0 = 0, zoom0 = 1, moved = 0, lastTap = 0;
+  const pinchDist = () => { const a = [...pts.values()]; return Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y) || 1; };
+  canvas.addEventListener('pointerdown', e => {
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* not fatal */ }
+    pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pts.size === 1) moved = 0;
+    if (pts.size === 2) { pinch0 = pinchDist(); zoom0 = view.tzoom; moved = 99; }
+    state.touched = true;
+  });
+  canvas.addEventListener('pointermove', e => {
+    const p = pts.get(e.pointerId); if (!p) return;
+    const dx = e.clientX - p.x, dy = e.clientY - p.y; p.x = e.clientX; p.y = e.clientY;
+    if (pts.size === 1) {
+      moved += Math.abs(dx) + Math.abs(dy);
+      if (state.film && moved > 8) { setFilm(false); view.az = view.taz = state.mirror ? -cur.camPan : cur.camPan; view.pol = view.tpol = 1.5; }
+      if (!state.film) { view.taz -= dx * 0.008; view.tpol = clamp(view.tpol - dy * 0.006, 0.12, 1.54); if (moved > 8) markView(null); }
+    } else if (pts.size === 2 && !state.film) {
+      view.tzoom = clamp(zoom0 * pinch0 / pinchDist(), 0.45, 2.4);
+    }
+  });
+  const endPointer = (e: PointerEvent) => {
+    if (!pts.has(e.pointerId)) return;
+    pts.delete(e.pointerId);
+    if (e.type === 'pointerup' && pts.size === 0 && moved < 8) {
+      const now = performance.now();
+      if (now - lastTap < 330) { setFilm(false); goTo(HOME.az, HOME.pol, HOME.zoom); markView('angle'); lastTap = 0; } else lastTap = now;
+    }
+  };
+  canvas.addEventListener('pointerup', endPointer);
+  canvas.addEventListener('pointercancel', endPointer);
+  canvas.addEventListener('wheel', e => {
+    e.preventDefault();
+    if (!state.film) view.tzoom = clamp(view.tzoom * Math.exp(e.deltaY * 0.0012), 0.45, 2.4);
+  }, { passive: false });
+  const welcome = $('welcome'), sheet = $('moveSheet');
+  // Keys, anywhere on the page: Space plays and pauses, the arrows step pose by pose, Shift and the arrows turn the view.
+  addEventListener('keydown', e => {
+    if (e.metaKey || e.ctrlKey || e.altKey || !sheet.hidden || !welcome.hidden) return;
+    const el = document.activeElement as HTMLElement | null;
+    let used = true;
+    if (e.shiftKey && e.key === 'ArrowLeft') { view.taz -= 0.15; markView(null); }
+    else if (e.shiftKey && e.key === 'ArrowRight') { view.taz += 0.15; markView(null); }
+    else if (e.shiftKey && e.key === 'ArrowUp') { view.tpol = clamp(view.tpol - 0.1, 0.12, 1.54); markView(null); }
+    else if (e.shiftKey && e.key === 'ArrowDown') { view.tpol = clamp(view.tpol + 0.1, 0.12, 1.54); markView(null); }
+    // Space plays and pauses like a video player, even on a button that was last tapped or clicked. A button reached
+    // with the keyboard (Tab) keeps Space for itself, so it can be pressed without a mouse.
+    else if (e.key === ' ' && el?.tagName !== 'INPUT' && !(el?.tagName === 'BUTTON' && el.matches(':focus-visible'))) setPlaying(!state.playing);
+    else if (e.key === 'ArrowLeft' && el?.tagName !== 'INPUT') stepKey(-1);
+    else if (e.key === 'ArrowRight' && el?.tagName !== 'INPUT') stepKey(1);
+    else used = false;
+    if (used) e.preventDefault();
+  });
+
+  // ---------- Controls ----------
+  const PLAY = 'M3 2l11 6-11 6z', PAUSE = 'M3 2h4v12H3zM9 2h4v12H9z';
+  function setPlaying(on: boolean) {
+    state.playing = on;
+    if (on && !state.loop.inPlace && state.t >= state.loop.t1 - 0.01 && !state.follow) state.t = state.loop.t0;
+    // Follow along picks up from wherever the scrubber or the pose steps left the dancer.
+    if (on && state.follow && state.fs && state.fs.kind !== 'count' && Math.abs(state.fs.t - state.t) > 1e-6) {
+      Object.assign(state.fs, { kind: 'dance', t: Math.min(state.t, state.loop.t1 - 1e-3), left: 0, seg: state.fs.seg + 1 });
+    }
+    if (on && state.follow) music.unlock();
+    $('playIcon').setAttribute('d', on ? PAUSE : PLAY);
+    $('playText').textContent = on ? 'Pause' : 'Play';
+  }
+  $('play').addEventListener('click', () => setPlaying(!state.playing));
+  for (const k of LOOK_ORDER) $('look-' + k).addEventListener('click', () => { state.look = k; applyLook(); });
+  const speedBtns = [...document.querySelectorAll<HTMLElement>('[data-speed]')];
+  for (const b of speedBtns) b.addEventListener('click', () => {
+    state.speed = parseFloat(b.dataset.speed!);
+    for (const o of speedBtns) o.setAttribute('aria-pressed', String(o === b));
+  });
+  // Trails: a switch for each kind, and for ribbons a choice of body parts. On a phone they sit in the Tools sheet.
+  const app = document.querySelector('.app') as HTMLElement;
+  function showTrails() {
+    for (const k of TRAIL_KINDS) $('tr-' + k).setAttribute('aria-pressed', String(state.trails[k]));
+    for (const k of RIBBON_PARTS) $('rb-' + k).setAttribute('aria-pressed', String(state.parts[k]));
+    $('ribbonParts').hidden = !state.trails.ribbons;
+    showLegend();
+    try { localStorage.setItem('hopak-trails', JSON.stringify({ trails: state.trails, parts: state.parts })); } catch (err) { /* optional */ }
+    applyMaterials();
+  }
+  for (const k of TRAIL_KINDS) $('tr-' + k).addEventListener('click', () => { state.trails[k] = !state.trails[k]; showTrails(); });
+  for (const k of RIBBON_PARTS) $('rb-' + k).addEventListener('click', () => {
+    state.parts[k] = !state.parts[k];
+    if (!RIBBON_PARTS.some(p => state.parts[p])) state.parts[k] = true;        // ribbons need at least one part
+    showTrails();
+  });
+  const openTools = (on: boolean) => {
+    app.classList.toggle('toolsOpen', on); $('toolsOpen').setAttribute('aria-expanded', String(on));
+    if (on) $('toolsClose').focus({ preventScroll: true }); else $('toolsOpen').focus({ preventScroll: true });
+    resize();        // frame the dancer in the part of the view the sheet leaves open
+  };
+  $('toolsOpen').addEventListener('click', () => openTools(!app.classList.contains('toolsOpen')));
+  $('toolsClose').addEventListener('click', () => openTools(false));
+  // Tapping the 3D view closes the Tools sheet, so the change just made can be seen.
+  // Tapping the 3D view also closes an open note under the move name.
+  canvas.addEventListener('pointerdown', () => {
+    for (const [b, n] of [['estBadge', 'estNote'], ['aboutBtn', 'aboutNote']]) { $(b).setAttribute('aria-expanded', 'false'); $(n).hidden = true; }
+  });
+  const hlBtns = [...document.querySelectorAll<HTMLElement>('[data-hl]')];
+  for (const b of hlBtns) b.addEventListener('click', () => {
+    state.highlight = (b.dataset.hl || null) as Group | null;
+    for (const o of hlBtns) o.setAttribute('aria-pressed', String(o === b));
+    $('hlTag').hidden = !state.highlight;
+    $('hlTag').textContent = state.highlight === 'legs' ? 'Legs highlighted' : 'Arms highlighted';
+    applyMaterials();
+  });
+  $('mirror').addEventListener('click', () => {
+    state.mirror = !state.mirror; $('mirror').setAttribute('aria-pressed', String(state.mirror));
+    $('mirrorTag').hidden = !state.mirror;
+    cueText = '';
+    resetTrails();
+    fitRug();
+  });
+  const VIEWS: Record<string, [number, number]> = { angle: [HOME.az, HOME.pol], front: [0, 1.4], side: [Math.PI / 2, 1.4], top: [0, 0.14] };
+  for (const b of document.querySelectorAll<HTMLElement>('[data-view]')) b.addEventListener('click', () => {
+    const name = b.dataset.view!;
+    if (name === 'film') { setFilm(!state.film); return; }
+    setFilm(false);
+    goTo(VIEWS[name][0], VIEWS[name][1], 1);
+    markView(name);
+  });
+
+  // Scrubber, key positions, loop choice and move choice
+  const scrub = $<HTMLInputElement>('scrub'), ticks = $('ticks'), loopsEl = $('loops'), moveList = $('moveList');
+  const keysInLoop = () => state.move.keys.filter(k => k.t >= state.loop.t0 - 1e-6 && k.t <= state.loop.t1 + 1e-6);
+  function setLoop(L: LoopDef) {
+    state.loop = L; state.t = L.t0; state.hold = 0;
+    for (const b of loopsEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.loop === L.id));
+    ticks.textContent = '';
+    for (const k of keysInLoop()) {
+      const i = document.createElement('i');
+      i.style.left = (100 * (k.t - L.t0) / (L.t1 - L.t0)).toFixed(2) + '%';
+      if (k.label.includes('top')) i.className = 'top';
+      ticks.appendChild(i);
+    }
+    resetTrails();
+    fitRug();
+    snapTarget = true;
+  }
+  function setMove(m: Move) {
+    state.move = m;
+    queueMicrotask(resize);           // size the caption box for this move's captions
+    const ys = m.data.pose.root.map(r => r[1]);
+    targetY = clamp(ys.reduce((a, b) => a + b, 0) / ys.length + 0.25, 0.7, 1.2);
+    const at = MOVES.indexOf(m);
+    $('eyebrow').textContent = `Move ${at + 1} of ${MOVES.length}` + (m.tag ? ' · Group' : '');
+    $<HTMLButtonElement>('movePrev').disabled = at <= 0;
+    $<HTMLButtonElement>('moveNext').disabled = at >= MOVES.length - 1;
+    for (const r of moveList.querySelectorAll('button')) r.setAttribute('aria-current', String(r.dataset.move === m.id));
+    $('moveName').textContent = m.name;
+    $('moveUk').textContent = m.uk;
+    ($('moveUk').parentElement as HTMLElement).hidden = !m.uk;      // no Ukrainian name confirmed for this move
+    $('moveTranslit').textContent = m.translit;
+    // About this move: one sentence first. The full description and how it was made wait behind "More".
+    for (const box of [$('aboutNote')]) {
+      box.textContent = '';
+      const p = document.createElement('p'); p.textContent = m.gist;
+      box.append(p);
+      const fold = (title: string, text: string) => {
+        const det = document.createElement('details'), sum = document.createElement('summary'), q = document.createElement('p');
+        sum.textContent = title; q.textContent = text; det.append(sum, q); box.append(det);
+      };
+      if (m.summary !== m.gist) fold('More', m.summary);
+      const src = m.data.source;
+      // The film time once: from the method text where it gives one, otherwise from the data.
+      fold('How it was made', /\d:\d\d/.test(m.method) ? m.method : `${m.method} In the film from ${filmClock(src.t0)} to ${filmClock(src.t1)}.`);
+    }
+    $('aboutNote').hidden = true; $('aboutBtn').setAttribute('aria-expanded', 'false');
+    // A move the film does not show clearly is marked, and the mark opens what was guessed.
+    const est = $<HTMLButtonElement>('estBadge');
+    est.hidden = !m.estimate; est.setAttribute('aria-expanded', 'false');
+    $('estNote').hidden = true;
+    // Honest but short: what an estimate is, then what exactly was guessed behind a tap.
+    const estNote = $('estNote');
+    estNote.textContent = '';
+    if (m.estimate) {
+      const mostly = /^Mostly guessed/.test(m.estimate);
+      const p = document.createElement('p'); p.textContent = `${mostly ? 'Mostly' : 'Partly'} guessed: the film is too unclear here to trace it exactly.`;
+      const det = document.createElement('details'), sum = document.createElement('summary');
+      sum.textContent = 'What is guessed'; det.append(sum, m.estimate.replace(/^(Mostly guessed\. |Guessed: )(.)/, (_, _w: string, c: string) => c.toUpperCase()));
+      estNote.append(p, det);
+    }
+    loopsEl.textContent = '';
+    for (const L of m.loops) {
+      const b = document.createElement('button');
+      b.className = 'btn'; b.id = 'loop-' + L.id; b.dataset.loop = L.id; b.textContent = L.label;
+      b.title = L.id === 'all' ? 'Play the whole move' : `Practise this part on a loop`;
+      b.addEventListener('click', () => { setFollow(false); setLoop(L); });
+      loopsEl.appendChild(b);
+    }
+    loopsEl.scrollLeft = 0;
+    setLoop(m.loops[0]);
+    // A move chosen by hand during Follow along: the workout carries on from it, after a count-in.
+    if (state.follow && !followStepping) { state.fs = FL.startAt(MOVES, at, state.speed, state.fs?.seg ?? 0); syncFollow(); }
+  }
+  // The list of moves: a sheet opened from the bar at the top, plus previous and next arrows.
+  const filmClock = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
+  const openSheet = (on: boolean) => {
+    sheet.hidden = !on; $('moveOpen').setAttribute('aria-expanded', String(on));
+    if (on) {
+      // Bring the current move into view inside the list only. A plain focus() would also scroll the page
+      // that holds this one, which can push the list out of sight.
+      const cur = moveList.querySelector('[aria-current="true"]') as HTMLElement | null;
+      if (cur) {
+        moveList.scrollTop = Math.max(0, cur.offsetTop - moveList.offsetTop - (moveList.clientHeight - cur.offsetHeight) / 2);
+        cur.focus({ preventScroll: true });
+      }
+    }
+    else $('moveOpen').focus();
+  };
+  for (const m of MOVES) {
+    const li = document.createElement('li'), b = document.createElement('button');
+    b.className = 'moveRow'; b.dataset.move = m.id;
+    const num = document.createElement('span'); num.className = 'num'; num.textContent = String(MOVES.indexOf(m) + 1);
+    const mid = document.createElement('span');
+    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = m.name;
+    const sub = document.createElement('span'); sub.className = 'sub';
+    if (m.estimate) { const e = document.createElement('span'); e.className = 'chip est'; e.textContent = 'Estimate'; sub.append(e); }
+    if (m.tag) { const g = document.createElement('span'); g.className = 'chip grp'; g.textContent = 'Group'; sub.append(g); }
+    // A long Ukrainian name is shown without its transliteration in the list, so the row stays short.
+    sub.append(m.uk ? (m.uk.length > 24 ? m.uk : `${m.uk} (${m.translit})`) : '');
+    mid.append(nm, sub);
+    b.append(num, mid);
+    b.addEventListener('click', () => { setMove(m); openSheet(false); });
+    li.appendChild(b); moveList.appendChild(li);
+  }
+  $('sheetNote').textContent = (MOVES.length >= TOTAL_MOVES ? 'In dance order.' : `${MOVES.length} of ${TOTAL_MOVES} moves, in dance order.`)
+    + ' Estimate: partly guessed, as the film is unclear. Group: one dancer from a group step.';
+  // The two notes under the name open one at a time.
+  const notes: [string, string][] = [['estBadge', 'estNote'], ['aboutBtn', 'aboutNote']];
+  for (const [bid] of notes) $(bid).addEventListener('click', () => {
+    const open = $(bid).getAttribute('aria-expanded') !== 'true';
+    for (const [b2, n2] of notes) { $(b2).setAttribute('aria-expanded', String(open && b2 === bid)); $(n2).hidden = !(open && b2 === bid); }
+  });
+  // Tab and Shift+Tab stay inside the welcome card and the move list while they are open, as on the title.
+  for (const box of [welcome, sheet]) box.addEventListener('keydown', e => {
+    if (e.key !== 'Tab') return;
+    const items = [...box.querySelectorAll<HTMLElement>('a[href],button,input,summary')].filter(n => n.offsetParent !== null && !(n as HTMLButtonElement).disabled);
+    if (!items.length) return;
+    const first = items[0], lastItem = items[items.length - 1], at = document.activeElement as HTMLElement | null;
+    if (e.shiftKey && (at === first || !box.contains(at))) { e.preventDefault(); lastItem.focus(); }
+    else if (!e.shiftKey && (at === lastItem || !box.contains(at))) { e.preventDefault(); first.focus(); }
+  });
+  $('moveOpen').addEventListener('click', () => openSheet(true));
+  $('sheetClose').addEventListener('click', () => openSheet(false));
+  sheet.addEventListener('click', e => { if (e.target === sheet) openSheet(false); });
+  addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    if (!welcome.hidden) closeWelcome(); else if (!sheet.hidden) openSheet(false); else if (app.classList.contains('toolsOpen')) openTools(false);
+  });
+  const stepMove = (d: number) => { const m = MOVES[MOVES.indexOf(state.move) + d]; if (m) setMove(m); };
+  $('movePrev').addEventListener('click', () => stepMove(-1));
+  $('moveNext').addEventListener('click', () => stepMove(1));
+  scrub.addEventListener('input', () => {
+    const L = state.loop;
+    state.t = L.t0 + (L.t1 - L.t0) * (+scrub.value / 1000); state.hold = 0;
+    setPlaying(false); state.touched = true;
+  });
+  function stepKey(dir: 1 | -1) {
+    state.hold = 0;
+    const ks = keysInLoop(); if (!ks.length) return;
+    const eps = 0.02;
+    const next = dir > 0 ? ks.find(k => k.t > state.t + eps) ?? ks[0] : [...ks].reverse().find(k => k.t < state.t - eps) ?? ks[ks.length - 1];
+    state.t = next.t; state.hold = 0; setPlaying(false); state.touched = true;
+  }
+  $('keyPrev').addEventListener('click', () => stepKey(-1));
+  $('keyNext').addEventListener('click', () => stepKey(1));
+
+  const cue = $('cue'), clock = $('clock'), nextUp = $('nextUp');
+  let cueText = '', clockText = '', nextText = '';
+  // In the mirror the dancer's left is drawn on the right, so the words swap too.
+  const SWAP: Record<string, string> = { left: 'right', right: 'left', Left: 'Right', Right: 'Left' };
+  const mirrorWords = (s: string) => state.mirror ? s.replace(/\b(left|right|Left|Right)\b/g, w => SWAP[w]) : s;
+  const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
+  function updateReadouts() {
+    const L = state.loop;
+    if (document.activeElement !== scrub || state.playing) scrub.value = String(Math.round(1000 * (state.t - L.t0) / (L.t1 - L.t0)));
+    const fs = state.follow ? state.fs : null;
+    // The clock is for the workout only: reps and time left. Otherwise the timeline already shows where you are.
+    const ct = fs ? (fs.kind === 'count' ? 'Get ready' : `Rep ${Math.min(fs.reps + 1, fs.target)} of ${fs.target}`) + ` · ${mmss(followLeft())} left` : '';
+    if (ct !== clockText) { clock.textContent = clockText = ct; clock.hidden = !ct; }
+    // The caption names the pose just reached and stays a moment so it can be read while dancing. Further from
+    // any pose it names the one the dancer is moving into, so the words never describe a pose already left behind.
+    let k: { t: number; label: string } | undefined, nk: { t: number; label: string } | undefined;
+    for (const q of state.move.keys) {
+      if (q.t < L.t0 - 0.05 || q.t > L.t1 + 0.05) continue;
+      if (q.t <= state.t + 0.02) k = q; else if (!nk) nk = q;
+    }
+    const near = k && (state.t - k.t <= 0.6 || !nk);
+    // Dancing along at full or near-full speed, step captions would flash past faster than they can be read:
+    // the caption names the move instead. At half speed or slower they come back.
+    // So at that speed a caption shows only for a step long enough to read; between them, the move's name.
+    const brisk = fs && state.speed > 0.5;
+    const readable = near && (!nk || (nk.t - k!.t) / state.speed >= 0.45);
+    const text = brisk ? (readable ? mirrorWords(k!.label) : state.move.name) : near ? mirrorWords(k!.label) : nk ? 'Next: ' + mirrorWords(nk.label) : state.film ? 'Film angle: where the 1965 camera stood.' : state.move.name;
+    if (text !== cueText) {
+      cueText = text; cue.textContent = text;
+      cue.classList.toggle('hint', !brisk && !near);
+    }
+    // Follow along: say what comes next a few seconds before it starts.
+    let nt = '';
+    if (fs && state.playing && fs.kind !== 'count' && fs.reps >= fs.target - 1) {
+      const left = fs.kind === 'rest' ? fs.left + (fs.thenCount ? 0 : (L.t1 - L.t0) / state.speed) : (L.t1 - state.t) / state.speed;
+      const nxt = MOVES[fs.mi + 1];
+      if (left < 3.2) nt = nxt ? `Next in ${Math.max(1, Math.ceil(left))} s: ${nxt.name}` : 'Last rep of the last move';
+    }
+    if (finishedAt && performance.now() - finishedAt < 6000) nt = `Done: ${mmss(state.workout)} of dancing`;
+    if (nt !== nextText) { nextText = nt; nextUp.textContent = nt; nextUp.hidden = !nt; }
+    // The count: 5, 6, 7, 8 in big figures before each move, then 1 to 8 on every beat of the dance.
+    let shown = -1, big = '';
+    if (fs && fs.kind === 'count') {
+      const c = FL.countIn(state.move, state.speed), j = Math.min(FL.COUNT_IN - 1, Math.max(0, Math.floor((c.len + fs.lead - fs.left - fs.lead) / c.gap + 1e-6)));
+      shown = 100 + j; big = String(5 + j);
+    } else if (fs && fs.kind === 'dance' && fs.reps === 0 && fs.n === 0) { shown = 103; big = '8'; }     // until the first beat, the 1
+    else if (fs && fs.kind !== 'done' && fs.n > 0) shown = (fs.n - 1) % 8;
+    if (shown !== countShown) {
+      countShown = shown;
+      const ci = $('countIn');
+      ci.hidden = shown < 100;
+      if (shown >= 100) {
+        $('countNum').textContent = big;
+        $('countMove').textContent = state.move.name;
+        restartAnim($('countNum'));
+      }
+      const bc = $('beatCount');
+      bc.hidden = shown < 0 || shown >= 100;
+      if (shown >= 0 && shown < 100) { bc.textContent = String(shown + 1); bc.classList.toggle('one', shown === 0); restartAnim(bc); }
+    }
+  }
+  /** Play an element's CSS animation again from the start. */
+  function restartAnim(el: HTMLElement) { el.classList.remove('pulse'); void el.offsetWidth; el.classList.add('pulse'); }
+
+  // ---------- Follow along ----------
+  // The workout is a timeline (src/follow.ts): a count-in before each move, then the move a few times, each repeat
+  // starting on the beat. The frame loop steps it, and the music looks a little ahead on a copy of it.
+  let finishedAt = 0, followStepping = false, countShown = -1;
+  const music = new FollowMusic();
+  /** Seconds of follow along still to come, at the chosen speed, from the present moment. */
+  const followLeft = () => state.fs ? FL.timeLeft(MOVES, state.fs, state.speed) : 0;
+  /** Put the viewer where the workout is: its move, its place in the move, the repeat it is on. */
+  function syncFollow() {
+    const fs = state.fs!;
+    const m = MOVES[fs.mi];
+    if (m !== state.move) { followStepping = true; setMove(m); followStepping = false; }
+    if (fs.kind === 'dance' && fs.t < state.t - 1e-6) snapTarget = true;      // back to the start of a travelling move
+    state.t = fs.t;
+    state.hold = fs.kind === 'dance' ? 0 : fs.left;
+    state.reps = fs.reps; state.repTarget = fs.target;
+  }
+  function setFollow(on: boolean) {
+    if (on === state.follow) return;
+    state.follow = on;
+    $('follow').setAttribute('aria-pressed', String(on));
+    $('follow').title = on ? 'Stop Follow along' : 'Play every move from here to the end, a few times each';
+    if (on) followTried();
+    $('beatBtn').hidden = !on || music.broken;
+    if (on) {
+      finishedAt = 0; state.workout = 0;
+      setLoop(state.move.loops[0]);
+      state.fs = FL.startAt(MOVES, MOVES.indexOf(state.move), state.speed);
+      syncFollow();
+      setFilm(false); goTo(VIEWS.front[0], VIEWS.front[1], 1); markView('front');      // face the dancer, the easiest way to copy
+      setPlaying(true);
+    } else {
+      state.fs = null; state.hold = 0;
+      music.want(false);
+      $('countIn').hidden = true; $('beatCount').hidden = true;      // a paused view may not redraw: clear them now
+    }
+    countShown = -2;      // never a real value, so the next readout always sets the count display
+  }
+  $('follow').addEventListener('click', () => { music.unlock(); setFollow(!state.follow); });
+  // Until Follow along has been tried once, its button breathes a soft glow so a newcomer notices it. Remembered.
+  try { if (localStorage.getItem('hopak-followed') !== '1') $('follow').classList.add('invite'); } catch (err) { /* optional */ }
+  function followTried() {
+    $('follow').classList.remove('invite');
+    try { localStorage.setItem('hopak-followed', '1'); } catch (err) { /* optional */ }
+  }
+  // The music button: on or off, remembered. Turning it on is a tap, so sound may start.
+  function showMusic() {
+    const b = $('beatBtn'), on = music.enabled;
+    b.setAttribute('aria-pressed', String(on));
+    b.setAttribute('aria-label', on ? 'Music on. Tap to mute' : 'Music off. Tap to hear the beat');
+    b.title = on ? 'Mute the music' : 'Play music on the beat';
+    $('beatText').textContent = on ? 'Music' : 'Muted';
+    b.hidden = !state.follow || music.broken;
+  }
+  music.onChange = showMusic;
+  $('beatBtn').addEventListener('click', () => music.setEnabled(!music.enabled));
+  showMusic();
+  /** The workout has reached its end. */
+  function finishFollow() {
+    finishedAt = performance.now();
+    setFollow(false); setPlaying(false);
+  }
+  /** Step the workout by dt real seconds, keeping the count display up to date. */
+  function stepFollow(dt: number) {
+    const fs = state.fs!;
+    FL.step(MOVES, fs, dt, state.speed);
+    syncFollow();
+    if (fs.kind === 'done') finishFollow();
+  }
+  /** Hand the music every beat due in the next moment, worked out on a copy of the workout. */
+  function scheduleMusic(heardNow: number) {
+    if (!state.fs) return;
+    const ahead = FL.copy(state.fs), span = music.horizon() - heardNow;
+    if (span <= 0) return;
+    FL.step(MOVES, ahead, span, state.speed, e => {
+      const at = heardNow + e.off;
+      if (e.kind === 'count') music.click(e.key, at, e.j);
+      else music.beat(e.key, at, e.k, e.len, e.nextLen, e.first, e.move);
+    });
+  }
+
+  // ---------- First visit ----------
+  function closeWelcome() {
+    welcome.hidden = true; welcome.classList.remove('again'); $('welcomeLearn').textContent = 'Start with move 1';
+    try { localStorage.setItem('hopak-welcomed', '1'); } catch (err) { /* optional */ }
+    canvas.focus({ preventScroll: true });
+  }
+  $('welcomeLearn').addEventListener('click', () => {
+    if (!welcome.classList.contains('again')) { setFollow(false); setMove(MOVES[0]); }
+    closeWelcome();
+  });
+  // The welcome button says how long the whole workout is, at full speed.
+  $('welcomeFollow').textContent = `Follow along (about ${Math.round(FL.timeLeft(MOVES, FL.startAt(MOVES, 0, 1), 1) / 60)} min)`;
+  $('welcomeFollow').addEventListener('click', () => { music.unlock(); setMove(MOVES[0]); closeWelcome(); setFollow(true); });
+  // Tips seen again: the card only reminds, so its first button closes it instead of starting over at move 1.
+  $('showWelcome').addEventListener('click', () => {
+    welcome.hidden = false; welcome.classList.add('again'); $('welcomeLearn').textContent = 'Got it';
+    if (app.classList.contains('toolsOpen')) openTools(false); $('welcomeLearn').focus();
+  });
+  // The buttons that open tools say how many tools wait behind them: each trail, the looks, the film, and in the
+  // phone sheet also the views and highlights.
+  const toolCount = (root: ParentNode) => root.querySelectorAll('[data-tool], .tile').length;
+  const tools = $('tools'), extras = [...tools.querySelectorAll('.extra')];
+  const nMore = extras.reduce((n, g) => n + toolCount(g), 0), nAll = toolCount(tools);
+  $('moreCount').textContent = `+${nMore}`;
+  $('moreTools').setAttribute('aria-label', `More tools: ${nMore} more, trails, looks and the film`);
+  $('toolsCount').textContent = String(nAll);
+  $('toolsOpen').setAttribute('aria-label', `Tools, ${nAll}`);
+  $('moreTools').addEventListener('click', () => {
+    const on = !$('tools').classList.contains('showMore');
+    $('tools').classList.toggle('showMore', on); $('moreTools').setAttribute('aria-expanded', String(on));
+  });
+  welcome.addEventListener('click', e => { if (e.target === welcome) closeWelcome(); });
+  try { welcome.hidden = localStorage.getItem('hopak-welcomed') === '1'; } catch (err) { welcome.hidden = false; }
+
+  // ---------- Title screen and credits ----------
+  // The title covers the viewer when the page opens. The dancer waits behind it and starts from the top when it closes.
+  // The film screen goes first, so its keys are heard before the title's. While it is open, the title's cartoon
+  // and the 3D view both rest, and the dancer does not run on unseen.
+  let filmOpen = false;
+  const film = initFilm(app, on => { filmOpen = on; title.rest(on); if (!on) last = performance.now(); });
+  const title = initTitle(app, TOTAL_MOVES, () => {
+    state.t = state.loop.t0; state.hold = 0; last = performance.now();
+    (welcome.hidden ? canvas : $('welcomeLearn')).focus({ preventScroll: true });
+  }, () => film.open());
+  $('showFilm').addEventListener('click', () => { if (app.classList.contains('toolsOpen')) openTools(false); film.open(); });
+  $('showCredits').addEventListener('click', () => { if (app.classList.contains('toolsOpen')) openTools(false); title.credits(true); });
+  $('homeBtn').addEventListener('click', () => { if (app.classList.contains('toolsOpen')) openTools(false); if (!sheet.hidden) openSheet(false); title.open(); });
+
+
+  // ---------- Resize and frame loop ----------
+  let last = performance.now(), snapTarget = true, drawnSig = '', lastHeard = -1;
+  const stripEl = $('strip'), hudParts = ['.movebar', '.title', '.native'].map(q => document.querySelector(q) as HTMLElement);
+  // The caption box keeps the height of this move's longest caption, so a caption that wraps to more lines
+  // does not grow the box, and the dancer (framed above the box) does not jump each time the words change.
+  // A hidden copy of the box, laid out by the same rules, measures every caption the move can show.
+  const stripRuler = stripEl.cloneNode(true) as HTMLElement;
+  stripRuler.removeAttribute('id'); stripRuler.setAttribute('aria-hidden', 'true');
+  for (const e of stripRuler.querySelectorAll('[id]')) e.removeAttribute('id');
+  stripRuler.style.visibility = 'hidden';
+  const rulerCue = stripRuler.querySelector('.cue') as HTMLElement;
+  stage.append(stripRuler);
+  const metaEl = stripEl.querySelector('.meta') as HTMLElement;     // tags and clock: when they widen, captions wrap sooner
+  let cueFitKey = '';
+  document.fonts?.ready.then(() => { cueFitKey = ''; resize(); });   // web fonts change how captions wrap
+  function fitCaption() {
+    const w = stripEl.clientWidth, key = state.move.id + '|' + w + '|' + getComputedStyle(cue).font + '|' + metaEl.offsetWidth;
+    if (!w || key === cueFitKey) return;
+    cueFitKey = key;
+    // The copy carries the same tags and clock as the real box, so the right-hand part takes the same room.
+    const meta = stripRuler.querySelector('.meta') as HTMLElement;
+    meta.replaceWith(meta.ownerDocument.importNode(stripEl.querySelector('.meta')!, true));
+    for (const e of stripRuler.querySelectorAll('[id]')) e.removeAttribute('id');
+    const flip = (t: string) => t.replace(/\b(left|right|Left|Right)\b/g, x => SWAP[x]);
+    const texts = [state.move.name, 'Film angle: where the 1965 camera stood.'];
+    for (const q of state.move.keys) texts.push(q.label, 'Next: ' + q.label, flip(q.label), 'Next: ' + flip(q.label));
+    let most = 0;
+    stripEl.style.minHeight = '';
+    for (const t of texts) { rulerCue.textContent = t; most = Math.max(most, stripRuler.getBoundingClientRect().height); }
+    const cs = getComputedStyle(stripEl), pad = parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+    stripEl.style.minHeight = Math.ceil(most - pad) + 'px';         // min-height counts the content only
+  }
+  function resize() {
+    fitCaption();
+    const w = Math.max(1, stage.clientWidth), h = Math.max(1, stage.clientHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(w, h, false);
+    // Frame the figure between the move name and the caption, never under them; on a very short view, let it run under.
+    const sr = stage.getBoundingClientRect();
+    let top = 0;
+    for (const e of hudParts) { const r = e.getBoundingClientRect(); if (r.height) top = Math.max(top, r.bottom - sr.top); }
+    const sb = stripEl.getBoundingClientRect();
+    const bottom = Math.max(0, sr.bottom - sb.top);
+    const tb = $('tools').getBoundingClientRect();
+    const sheetH = app.classList.contains('toolsOpen') && getComputedStyle($('tools')).position === 'fixed' && tb.left <= sr.left + 1 ? Math.max(0, sr.bottom - tb.top) : 0;
+    stage.style.setProperty('--strip-h', Math.round(sb.height) + 'px');
+    const room = h - top - bottom, need = h * 0.55;
+    const k = room >= need ? 1 : Math.max(0, (room - h * 0.2) / (need - h * 0.2));
+    free.w = w; free.h = h; free.top = Math.round((top + 4) * k); free.bottom = Math.round((bottom + 4) * k);
+    if (sheetH > 0) free.bottom = Math.max(free.bottom, Math.min(h - free.top - 120, sheetH + 4));
+    applyProjection();
+    drawnSig = '';            // setting the canvas size clears it, so a paused picture must be drawn again
+  }
+  if (window.ResizeObserver) { const ro = new ResizeObserver(resize); ro.observe(stage); ro.observe(stripEl); ro.observe(metaEl); ro.observe($('hud')); }
+  window.addEventListener('resize', resize);
+  resize();
+
+  const euler = new T.Euler(0, 0, 0, 'YXZ');
+  let qaCam: { pos: number[]; look: number[]; fov: number } | null = null;
+  const qaLook = new T.Vector3();
+  let drawnBehindTitle = false;
+  // A paused, settled picture is not drawn again until something changes: what is shown depends only on these.
+  let awakeUntil = 0;
+  const sigOf = () => [state.t, state.hold, state.fs?.kind, state.fs?.left, state.move.id, state.loop.id, state.mirror, state.look, state.highlight, state.film,
+    state.speed, view.taz, view.tpol, view.tzoom, free.w, free.h, free.top, free.bottom, renderer.getPixelRatio(),
+    TRAIL_KINDS.map(k => +state.trails[k]).join(''), RIBBON_PARTS.map(k => +state.parts[k]).join(''), qaCam ? qaCam.pos.join(',') : ''].join('|');
+  // Any touch, click, key or scroll keeps drawing for a moment, whatever it changed.
+  for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'keydown', 'click', 'input']) addEventListener(ev, () => { awakeUntil = performance.now() + 600; }, { capture: true, passive: true });
+  function frame(now: number) {
+    // Behind the title screen, the film and the credits the 3D view is drawn once and then rests, so the phone only
+    // animates what is in front, and a workout in follow along does not run on unseen.
+    if (title.isOpen() || filmOpen || title.creditsOpen()) {
+      music.want(false); lastHeard = -1;
+      if (drawnBehindTitle) { last = now; requestAnimationFrame(frame); return; }
+      drawnBehindTitle = true;
+    } else drawnBehindTitle = false;
+    // The welcome card or the move list over a running workout holds the dance where it is.
+    const held = state.follow && (!welcome.hidden || !sheet.hidden);
+    music.want(state.follow && state.playing && !held);
+    const settled = view.taz === view.az && view.tpol === view.pol && view.tzoom === view.zoom
+      && cur.pel.x === target.x && cur.pel.z === target.z && targetY === target.y;
+    if ((!state.playing || held) && settled && !snapTarget && now > awakeUntil && !(finishedAt && now - finishedAt < 6500) && sigOf() === drawnSig) {
+      last = now; requestAnimationFrame(frame); return;
+    }
+    // Advance by the real time since the last frame, so 1x stays real dancing speed even when a slow phone
+    // draws fewer than 20 frames a second (a 0.05 s cap made 1x play at 0.7x to 0.9x there). Only a long gap,
+    // such as a hidden tab, is cut short so the dancer does not leap ahead on return.
+    let dt = Math.min(0.25, Math.max(0, (now - last) / 1000)); last = now;
+    // While the music plays, the dancer keeps the music's time: what the speakers are sounding now.
+    const heardNow = music.playing ? music.heard() : -1;
+    if (heardNow >= 0 && lastHeard >= 0) dt = Math.min(0.25, Math.max(0, heardNow - lastHeard));
+    lastHeard = heardNow;
+    const L = state.loop;
+    if (state.playing && !held) {
+      if (state.follow && state.fs) {
+        state.workout += dt;
+        stepFollow(dt);
+        if (heardNow >= 0 && state.follow) scheduleMusic(heardNow);
+      } else if (state.hold > 0) {
+        state.hold -= dt;
+        if (state.hold <= 0) { state.hold = 0; state.t = L.t0; snapTarget = true; }
+      } else {
+        state.t += dt * state.speed;
+        if (state.t >= L.t1) {
+          if (L.inPlace) state.t = L.t0 + ((state.t - L.t0) % (L.t1 - L.t0));
+          else { state.t = L.t1; state.hold = 0.9; }      // rest on the last pose, then start again
+        }
+      }
+    }
+    samplePose(state.move, state.t, cur, sampleOpts());
+    blendSeam(cur);
+
+    // The view follows the dancer's travel across the floor, but not the jumps.
+    const follow = snapTarget ? 1 : 1 - Math.exp(-dt * 4);
+    target.x += (cur.pel.x - target.x) * follow; target.z += (cur.pel.z - target.z) * follow;
+    target.y += (targetY - target.y) * follow;
+    snapTarget = false;
+    const k = 1 - Math.exp(-dt * 14);
+    view.az += (view.taz - view.az) * k; view.pol += (view.tpol - view.pol) * k; view.zoom += (view.tzoom - view.zoom) * k;
+    // Within a fraction of a millimetre or degree, arrive: a settled view can then stop being drawn.
+    if (Math.abs(view.taz - view.az) < 2e-4 && Math.abs(view.tpol - view.pol) < 2e-4 && Math.abs(view.tzoom - view.zoom) < 2e-4) { view.az = view.taz; view.pol = view.tpol; view.zoom = view.tzoom; }
+    if (Math.abs(cur.pel.x - target.x) < 5e-4 && Math.abs(cur.pel.z - target.z) < 5e-4 && Math.abs(targetY - target.y) < 5e-4) { target.x = cur.pel.x; target.z = cur.pel.z; target.y = targetY; }
+    if (state.film) {
+      const F = state.move.data.film, half = Math.atan((F.height / 2) / (F.focal_px * cur.camZoom)), filmAspect = F.width / F.height;
+      const fov = cam.aspect >= filmAspect ? half : Math.atan(Math.tan(half) * filmAspect / cam.aspect);
+      cam.fov = T.MathUtils.radToDeg(fov * 2); cam.updateProjectionMatrix();
+      cam.position.copy(cur.camPos);
+      cam.quaternion.setFromEuler(euler.set(cur.camTilt, -cur.camPan, 0));
+    } else if (qaCam) {
+      // QA only (scripts set __hopak.qaCam): a camera placed by hand, for close-ups of the figure.
+      cam.clearViewOffset(); cam.fov = qaCam.fov; cam.aspect = free.w / free.h; cam.updateProjectionMatrix();
+      cam.position.fromArray(qaCam.pos); cam.lookAt(qaLook.fromArray(qaCam.look));
+    } else {
+      const d = fitDist() * view.zoom, sp = Math.sin(view.pol);
+      cam.position.set(target.x + d * sp * Math.sin(view.az), target.y + d * Math.cos(view.pol), target.z + d * sp * Math.cos(view.az));
+      cam.lookAt(target);
+    }
+    const look = LOOKS[state.look];
+    key.position.fromArray(look.key[2]).add(new T.Vector3(target.x, 0, target.z));
+    key.target.position.set(target.x, 0.7, target.z);
+
+    const TR = state.trails;
+    if (!tracks) { tracks = buildTracks(state.move, sampleOpts()); keyTimes = keysInLoop().map(k => k.t); }
+    if (TR.after) trail.update(state.t);
+    if (TR.poses || TR.next) keyGhosts.update(state.t, keyTimes, TR.poses, TR.next);
+    figure.apply(cur);
+    if (TR.ribbons) ribbons.update(tracks, state.t, state.loop, state.parts);
+    if (TR.prints || TR.next) footprints.update(tracks, state.t, TR.prints, TR.next, look.lr);
+    updateReadouts();
+
+    renderer.setClearColor(bgColor, 1);
+    renderer.clear();
+    renderer.shadowMap.needsUpdate = true;
+    cam.layers.set(0);
+    renderer.render(scene, cam);
+    // Trails never write depth and are drawn before the present pose, which then covers them: floor marks first, figures next, ribbons last.
+    if (TR.prints || TR.next) footprints.draw(renderer, cam);
+    if (TR.poses || TR.next) keyGhosts.draw(renderer, cam, look, state.highlight);
+    if (TR.after) trail.draw(renderer, cam, look, state.highlight);
+    if (TR.ribbons) ribbons.draw(renderer, cam, look.lr, look.ghost.add);
+    renderer.clearDepth();           // the present pose always draws over its own trail
+    cam.layers.set(1);
+    renderer.render(scene, cam);
+    drawnSig = sigOf();
+    requestAnimationFrame(frame);
+  }
+
+  setMove(state.move);
+  setPlaying(state.playing);
+  applyLook();
+  showTrails();
+  // For the still-picture script: jump the camera to where it is heading, so that slow software rendering cannot leave it part way.
+  const snapView = () => { view.az = view.taz; view.pol = view.tpol; view.zoom = view.tzoom; snapTarget = true; };
+  const setTrails = (on: Partial<Record<TrailKind | RibbonPart, boolean>> | 'off') => {
+    for (const k of TRAIL_KINDS) state.trails[k] = on === 'off' ? false : on[k] ?? state.trails[k];
+    if (on !== 'off') for (const k of RIBBON_PARTS) state.parts[k] = on[k] ?? state.parts[k];
+    showTrails();
+  };
+  // For the checking scripts: the workout from move `mi`, `sec` seconds in (the picture), and its music made offline.
+  const followAt = (mi: number, sec: number) => {
+    if (!state.follow) { state.follow = true; $('follow').setAttribute('aria-pressed', 'true'); showMusic(); }
+    setPlaying(false);
+    const fs = FL.startAt(MOVES, mi, state.speed);
+    FL.step(MOVES, fs, sec, state.speed);
+    state.fs = fs; followStepping = true; setMove(MOVES[fs.mi]); followStepping = false; syncFollow(); snapTarget = true;
+  };
+  const followMusic = (mi: number, sec: number) => {
+    const ev: Parameters<typeof renderOffline>[0] = [];
+    FL.step(MOVES, FL.startAt(MOVES, mi, state.speed), sec, state.speed, e => ev.push({ ...e, at: e.off }));
+    return renderOffline(ev, sec).then(buf => ({ buf, ev }));
+  };
+  (window as unknown as { __hopak: unknown }).__hopak = { title, state, figure, setQaCam: (c: typeof qaCam) => { qaCam = c; if (!c) applyProjection(); }, music, followAt, followMusic, setFilm, goTo, snapView, setTrails, setMove: (id: string) => setMove(MOVES.find(m => m.id === id) ?? MOVES[0]),
+    pose: cur, seam: (on: boolean) => { seamOn = on; } };
+  requestAnimationFrame(frame);
+}
+
+/** No 3D in this browser: the title, the credits and the film still work, and the page says what happened. */
+function noViewer() {
+  const app = document.querySelector('.app') as HTMLElement, fail = $('fail');
+  app.classList.add('no3d');
+  fail.hidden = false;
+  fail.innerHTML = `<span class="failCard"><b>The 3D dancer could not start in this browser.</b>
+    <span>Its 3D graphics (WebGL) are switched off or not available. Try again, or open the page in Safari or Chrome.</span>
+    <span class="failBtns"><button type="button" class="btn primary" id="failRetry">Try again</button>
+    <button type="button" class="btn" id="failFilm">Watch the 1965 film</button>
+    <button type="button" class="btn" id="failCredits">Credits</button>
+    <button type="button" class="btn" id="failTitle">Title screen</button></span></span>`;
+  const film = initFilm(app, on => title.rest(on));
+  const title = initTitle(app, TOTAL_MOVES, () => $('failRetry').focus({ preventScroll: true }), () => film.open());
+  $('failRetry').addEventListener('click', () => location.reload());
+  $('failFilm').addEventListener('click', () => film.open());
+  $('failCredits').addEventListener('click', () => title.credits(true));
+  $('failTitle').addEventListener('click', () => title.open());
+  (window as unknown as { __hopak: unknown }).__hopak = { title, film, noViewer: true };
+}
+
+start();

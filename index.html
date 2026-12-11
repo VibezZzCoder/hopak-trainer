@@ -1,0 +1,196 @@
+<!doctype html>
+<!--
+  SPDX-FileCopyrightText: © 2026 Edwin RodMen <https://github.com/VibezZzCoder>
+  SPDX-License-Identifier: LicenseRef-HopakTrainer
+  Hopak Trainer, created by Edwin RodMen. YouTube: https://www.youtube.com/@EdwinRodMen
+  Source: https://github.com/VibezZzCoder/hopak-trainer
+  Free to use and share unchanged with the credits intact; no selling, rebranding or reuse. See LICENSE.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Hopak Trainer</title>
+<!--credits-->
+<meta name="author" content="Edwin RodMen">
+<meta name="creator" content="Edwin RodMen">
+<meta name="copyright" content="© 2026 Edwin RodMen. All rights reserved, except as the LICENSE grants.">
+<meta name="description" content="Hopak Trainer: learn the hopak move by move with a 3D dancer. Created by Edwin RodMen.">
+<link rel="canonical" href="https://vibezzzcoder.github.io/hopak-trainer/">
+<meta property="og:url" content="https://vibezzzcoder.github.io/hopak-trainer/">
+<meta property="og:title" content="Hopak Trainer">
+<meta property="og:description" content="Learn the hopak move by move with a 3D dancer. Created by Edwin RodMen.">
+<meta property="article:author" content="https://github.com/VibezZzCoder">
+<link rel="author" href="https://github.com/VibezZzCoder">
+<link rel="me" href="https://github.com/VibezZzCoder">
+<link rel="me" href="https://www.youtube.com/@EdwinRodMen">
+<link rel="license" href="https://github.com/VibezZzCoder/hopak-trainer/blob/main/LICENSE">
+<link rel="code-repository" href="https://github.com/VibezZzCoder/hopak-trainer">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Hopak Trainer","applicationCategory":"EducationalApplication","author":{"@type":"Person","name":"Edwin RodMen","url":"https://github.com/VibezZzCoder","sameAs":["https://github.com/VibezZzCoder","https://www.youtube.com/@EdwinRodMen"]},"creator":{"@type":"Person","name":"Edwin RodMen","url":"https://github.com/VibezZzCoder"},"copyrightHolder":{"@type":"Person","name":"Edwin RodMen"},"copyrightYear":2026,"url":"https://vibezzzcoder.github.io/hopak-trainer/","license":"https://github.com/VibezZzCoder/hopak-trainer/blob/main/LICENSE","codeRepository":"https://github.com/VibezZzCoder/hopak-trainer","isAccessibleForFree":true}</script>
+<!--/credits-->
+<link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+<!--app-->
+<div class="app">
+  <div class="stage" id="stage">
+    <canvas id="view" tabindex="0" aria-label="3D dancer. Drag to turn the view, pinch or scroll to zoom, double tap to reset the view."></canvas>
+    <div class="hud" id="hud">
+      <div class="movebar" role="group" aria-label="Choose a move">
+        <button class="btn icon homeBtn" id="homeBtn" aria-label="Title screen" title="Back to the title screen"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 7.6 8 2.4l6 5.2M3.8 6.3V13.6h3V9.8h2.4v3.8h3V6.3" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <button class="btn icon" id="movePrev" aria-label="Previous move"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10.5 2 4.5 8l6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+        <button class="btn choose" id="moveOpen" aria-haspopup="dialog" aria-expanded="false">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3h12v2H2zM2 7h12v2H2zM2 11h12v2H2z"/></svg>
+          <span class="chooseText"><b id="eyebrow">Move 1 of 29</b><span id="chooseHint">All moves</span></span>
+          <svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 6 5 5 5-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <button class="btn icon" id="moveNext" aria-label="Next move"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m5.5 2 6 6-6 6" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
+      <div class="title">
+        <h1 id="moveName">Split jumps</h1>
+      </div>
+      <p class="native"><span class="ukName"><span id="moveUk" lang="uk">Розніжка</span> <span class="translit" id="moveTranslit">roznizhka</span></span>
+        <button class="pill aboutBtn" id="aboutBtn" aria-expanded="false" aria-controls="aboutNote">About this move</button>
+        <button class="pill estBadge" id="estBadge" aria-expanded="false" aria-controls="estNote" hidden>Estimate <span aria-hidden="true">ⓘ</span></button></p>
+      <div class="note" id="aboutNote" hidden></div>
+      <p class="note est" id="estNote" hidden></p>
+    </div>
+    <div class="nextUp" id="nextUp" role="status" hidden></div>
+    <div class="countIn" id="countIn" aria-hidden="true" hidden><b id="countNum">5</b><span class="countText"><span class="countLbl">Get ready</span><span class="countMove" id="countMove"></span></span></div>
+    <div class="strip" id="strip">
+      <span class="meta">
+        <span class="tag" id="hlTag" hidden>Legs highlighted</span>
+        <span class="tag mirrored" id="mirrorTag" hidden>Mirrored</span>
+        <span class="legend mini" id="miniLegend" aria-label="The dancer's left is orange, the right is teal"><i class="dot left"></i>L <i class="dot right"></i>R</span>
+        <span class="beatCount" id="beatCount" title="The count: 1 to 8, one number a beat" hidden>1</span>
+        <span class="clock" id="clock" hidden></span>
+      </span>
+      <span class="cue" id="cue" aria-live="off">Drag to turn the dancer. Pinch or scroll to zoom.</span>
+    </div>
+    <div class="welcome" id="welcome" role="dialog" aria-modal="true" aria-labelledby="welcomeTitle" hidden>
+      <div class="welcomeCard">
+        <h2 id="welcomeTitle">Learn the hopak, move by move</h2>
+        <ul>
+          <li><b>Pick a move</b> at the top.</li>
+          <li><b>Slow it down</b> or step pose by pose.</li>
+          <li><b>Drag</b> to turn the dancer.</li>
+          <li><b>Follow along</b> for a full workout.</li>
+        </ul>
+        <div class="welcomeBtns">
+          <button class="btn primary" id="welcomeLearn">Start with move 1</button>
+          <button class="btn" id="welcomeFollow">Follow along</button>
+        </div>
+      </div>
+    </div>
+    <div class="sheet" id="moveSheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" hidden>
+      <div class="sheetCard">
+        <div class="sheetHead">
+          <h2 id="sheetTitle">Choose a move</h2>
+          <button class="btn icon" id="sheetClose" aria-label="Close the list"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 3 10 10M13 3 3 13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></button>
+        </div>
+        <ol class="moveList" id="moveList"></ol>
+        <p class="sheetNote" id="sheetNote"></p>
+      </div>
+    </div>
+    <p class="fail" id="fail" hidden>The 3D view could not start in this browser. Try opening the page in Safari or Chrome.</p>
+  </div>
+
+  <div class="panel" id="panel">
+    <div class="group playback">
+      <span class="label" id="lblPlay">Playback</span>
+      <div class="transport" role="group" aria-labelledby="lblPlay">
+        <button class="btn" id="play"><svg viewBox="0 0 16 16" aria-hidden="true"><path id="playIcon" d="M3 2h4v12H3zM9 2h4v12H9z"/></svg><span id="playText">Pause</span></button>
+        <button class="btn icon" id="keyPrev" aria-label="Previous pose" title="Previous pose"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8.5 3 3.5 8l5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12.5" cy="8" r="2"/></svg></button>
+        <div class="scrub">
+          <div class="ticks" id="ticks" aria-hidden="true"></div>
+          <input type="range" id="scrub" min="0" max="1000" value="0" step="1" aria-label="Position in the move">
+        </div>
+        <button class="btn icon" id="keyNext" aria-label="Next pose" title="Next pose"><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="3.5" cy="8" r="2"/><path d="m7.5 3 5 5-5 5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      </div>
+      <div class="parts" role="group" aria-label="What to play">
+        <button class="btn follow" id="follow" aria-pressed="false" title="Play every move from here to the end, a few times each"><svg viewBox="0 0 16 16" aria-hidden="true"><path class="go" d="M2 3l6 5-6 5zM8 3l6 5-6 5z"/><rect class="stop" x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg><span>Follow along</span></button>
+        <button class="btn beatBtn" id="beatBtn" aria-pressed="true" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 6h3l4-3.5v11L5 10H2z"/><path class="waves" d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.6a6 6 0 0 1 0 8.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><path class="mute" d="m11 5.5 4 5m0-5-4 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span id="beatText">Music</span></button>
+        <div class="loops" id="loops"></div>
+      </div>
+      <div class="pace">
+        <div class="seg speeds" role="group" aria-label="Speed">
+          <button class="btn" id="speed-1" data-speed="1" aria-pressed="true" aria-label="Full speed">1×</button>
+          <button class="btn" id="speed-half" data-speed="0.5" aria-pressed="false" aria-label="Half speed">½×</button>
+          <button class="btn" id="speed-quarter" data-speed="0.25" aria-pressed="false" aria-label="Quarter speed">¼×</button>
+        </div>
+        <button class="btn mirrorBtn" id="mirror" aria-pressed="false" title="Swap left and right, so you can copy the dancer like your reflection"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M7.2 1h1.6v14H7.2zM5.5 4v8L1 8zM10.5 4v8L15 8z"/></svg><span>Mirror</span></button>
+        <button class="btn toolsBtn" id="toolsOpen" aria-haspopup="dialog" aria-expanded="false" aria-controls="tools"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5h7M12 3.5h2M2 8h2M7 8h7M2 12.5h8M13 12.5h1" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="10.5" cy="3.5" r="1.8"/><circle cx="5.5" cy="8" r="1.8"/><circle cx="11.5" cy="12.5" r="1.8"/></svg><span>Tools</span><i class="count" id="toolsCount" aria-hidden="true"></i></button>
+      </div>
+    </div>
+
+    <div class="tools" id="tools" role="region" aria-label="Tools">
+      <div class="toolsHead">
+        <span class="toolsTitle">Tools</span>
+        <button class="btn done" id="toolsClose">Done</button>
+      </div>
+      <div class="group">
+        <span class="label" id="lblView">View</span>
+        <div class="seg" data-tool role="group" aria-labelledby="lblView">
+          <button class="btn" id="view-angle" data-view="angle" aria-pressed="true" title="Three-quarter view from the front">Angle</button>
+          <button class="btn" id="view-front" data-view="front" aria-pressed="false" title="Straight on, as the audience sees him">Front</button>
+          <button class="btn" id="view-side" data-view="side" aria-pressed="false" title="From the side: best for kicks and squats">Side</button>
+          <button class="btn" id="view-top" data-view="top" aria-pressed="false" title="From above: best for footwork and turns">Top</button>
+          <button class="btn" id="view-film" data-view="film" aria-pressed="false" title="From where the 1965 film camera stood">Film</button>
+        </div>
+        <p class="hint" id="viewHint">Drag to turn, pinch or scroll to zoom, double-tap or double-click to reset.</p>
+      </div>
+      <div class="group">
+        <span class="label" id="lblLearn">Highlight</span>
+        <div class="seg" data-tool role="group" aria-labelledby="lblLearn">
+            <button class="btn" id="hl-off" data-hl="" aria-pressed="true">Off</button>
+            <button class="btn" id="hl-legs" data-hl="legs" aria-pressed="false">Legs</button>
+            <button class="btn" id="hl-arms" data-hl="arms" aria-pressed="false">Arms</button>
+        </div>
+      </div>
+      <button class="btn moreToggle" id="moreTools" aria-expanded="false" aria-controls="trails"><span class="moreText"><b>More tools</b><small>Trails, looks, the film</small></span><i class="count" id="moreCount" aria-hidden="true"></i><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 6 5 5 5-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <div class="group trails extra" id="trails">
+        <div class="trailsHead">
+          <span class="label" id="lblTrails">Trails</span>
+          <span class="legend" id="legendFull" aria-label="Colours: the dancer's left is orange, the dancer's right is teal"><i class="dot left"></i>Left <i class="dot right"></i>Right</span>
+        </div>
+        <div class="tiles" role="group" aria-labelledby="lblTrails">
+          <button class="btn tile" id="tr-prints" aria-pressed="true"><b>Footprints</b><span>Landings, numbered in step order</span></button>
+          <button class="btn tile" id="tr-next" aria-pressed="false"><b>What comes next</b><span>The next pose, outlined</span></button>
+          <button class="btn tile" id="tr-after" aria-pressed="false"><b>Afterimages</b><span>Copies trail fast moves</span></button>
+          <button class="btn tile" id="tr-poses" aria-pressed="false"><b>Key poses</b><span>Main poses stay faint</span></button>
+          <button class="btn tile wide" id="tr-ribbons" aria-pressed="false"><b>Ribbons</b><span>Paths of hands or feet</span></button>
+        </div>
+        <div class="seg parts2" id="ribbonParts" role="group" aria-label="Draw ribbons for" hidden>
+          <button class="btn" id="rb-hands" aria-pressed="true">Hands</button>
+          <button class="btn" id="rb-feet" aria-pressed="true">Feet</button>
+          <button class="btn" id="rb-head" aria-pressed="false">Head</button>
+          <button class="btn" id="rb-hips" aria-pressed="false">Hips</button>
+        </div>
+      </div>
+      <div class="group extra">
+        <span class="label" id="lblLook">Look</span>
+        <div class="seg looks" data-tool role="group" aria-labelledby="lblLook">
+          <button class="btn" id="look-folk" data-look="folk" aria-pressed="true" title="Hopak costume: red boot left, green boot right">Costume</button>
+          <button class="btn" id="look-studio" data-look="studio" aria-pressed="false" title="Plain mannequin on a light floor">Studio</button>
+          <button class="btn" id="look-blueprint" data-look="blueprint" aria-pressed="false" title="Glowing lines on dark blue">Blueprint</button>
+          <button class="btn" id="look-stage" data-look="stage" aria-pressed="false" title="Spotlit on a dark stage">Stage</button>
+        </div>
+      </div>
+      <div class="group help extra">
+        <span class="label">Help</span>
+        <p class="hint">Timeline dots are poses; big dots are jump and kick peaks. The arrows step between them.</p>
+        <p class="hint">Left and right always mean the dancer's own, so "your left" as you copy him. Mirror swaps them.</p>
+        <p class="hint keys">Keys: Space play/pause · ←→ step · Shift+←→ turn.</p>
+        <button class="btn filmBtn" id="showFilm" data-tool><svg viewBox="0 0 20 16" aria-hidden="true"><rect x="1.2" y="1.2" width="17.6" height="13.6" rx="2.4" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 4.8v6.4L13.2 8z" fill="currentColor"/></svg><span>Watch the 1965 film</span></button>
+        <div class="seg">
+          <button class="btn" id="showWelcome">Tips</button>
+          <button class="btn" id="showCredits">Credits</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<!--/app-->
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
