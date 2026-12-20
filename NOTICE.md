@@ -26,11 +26,27 @@ with, endorsed by or sponsored by the ensemble. Moves the film does not show
 clearly are marked "Estimate" in the app, and each one says which part is
 guessed.
 
-## Made in code
+## The app's own art
 
-The 3D dancer, his costume and the title screen are drawn at runtime by the
-app's own code. The title screen is an original cartoon; its dancers move
-with the app's own captured motion data. The app contains no image files.
+The Costume, Studio, Blueprint and Stage dancers and the title screen are
+drawn at runtime by the app's own code. The title screen is an original
+cartoon; its dancers move with the app's own captured motion data.
+
+The Moscow 1965 look (the detailed dancer, his costume, and the terrace on
+the Lenin Hills with Moscow behind it) is 3D art made for the app in Blender.
+Its meshes, rig and pictures are in `src/hd/assets/` and `src/hd/rig.json`.
+They are part of the app and covered by `LICENSE` like the rest of it.
+
+## Public-domain sources
+
+The Moscow 1965 dancer's head started from the MakeHuman base mesh and its
+targets, and his skin from a patch of a MakeHuman skin texture
+(<https://www.makehumancommunity.org/>). Those assets are dedicated to the
+public domain under CC0 1.0
+(<https://creativecommons.org/publicdomain/zero/1.0/>); MakeHuman's credits
+include Manuel Bastioni, Data Collection AB, Joel Palmius and Jonas
+Hauquier. CC0 asks for no credit; it is given here as thanks. The head was
+then reshaped, painted and fitted to the app's dancer.
 
 ## Third-party software
 
