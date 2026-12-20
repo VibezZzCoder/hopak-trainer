@@ -6,7 +6,27 @@
 import * as T from 'three';
 import { LOOKS, LOOK_ORDER, MATS, FLOOR_R, floorTexture, type LookId } from './looks';
 import { Figure, type Group } from './figure';
-import { Trail, KeyGhosts } from './trail';
+import { Trail, KeyGhosts, FigureSource } from './trail';
+import { HDDancer, LAG as HD_LAG } from './hd/dancer';
+import { meter, meterShare } from './hd/hdm';
+import { bendWindow, partTurn, armsApart } from './hd/rig';
+import dancerUrl from './hd/assets/dancer.hdm?url';
+import dancerColor from './hd/assets/dancer-color.webp?url';
+import dancerNormal from './hd/assets/dancer-normal.webp?url';
+import dancerOrm from './hd/assets/dancer-orm.webp?url';
+import settingSky from './hd/assets/setting-sky.webp?url';
+import settingBand from './hd/assets/setting-band.webp?url';
+import settingSkyline from './hd/assets/setting-skyline.webp?url';
+import settingCap from './hd/assets/setting-cap.webp?url';
+import settingNear from './hd/assets/setting.hdm?url';
+import settingLight from './hd/assets/setting-light.webp?url';
+import pavingUrl from './hd/assets/paving.webp?url';
+import graniteUrl from './hd/assets/granite.webp?url';
+import leavesUrl from './hd/assets/leaves.webp?url';
+import lawnUrl from './hd/assets/lawn.webp?url';
+import foliageUrl from './hd/assets/foliage.webp?url';
+import signsUrl from './hd/assets/signs.webp?url';
+import { HDSetting } from './hd/setting';
 import { Ribbons, Footprints, buildTracks, type Tracks, type RibbonPart } from './paths';
 import { MOVES, TOTAL_MOVES, makePose, samplePose } from './moves';
 import { blendPose, copyPose, shiftPose } from './blend';
@@ -33,6 +53,11 @@ function start() {
 
   // ---------- State ----------
   const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
+  // The look shown is state.look. Moscow 1965 ('hd') is shown only once its files have loaded: until then wantHD says
+  // it is on its way and Costume (or the look shown before) stands in. lookPicked: the person chose a look themselves,
+  // so it is kept between visits and never swapped for them. hdSlowHere: Moscow 1965 ran too slowly on this device
+  // before, so it is not chosen for the person again.
+  let wantHD = false, lookPicked = false, hdSlowHere = false;
   const state = {
     look: 'folk' as LookId, playing: !reduce, speed: 1, highlight: null as Group | null, mirror: false,
     move: MOVES[0] as Move, loop: MOVES[0].loops[0] as LoopDef, t: 0, hold: 0, film: false, touched: false,
@@ -44,10 +69,16 @@ function start() {
     parts: { hands: true, feet: true, head: false, hips: false } as Record<RibbonPart, boolean>,
   };
   try {
-    // The costume became the default look in build 30: everyone sees it once, then their own choice is kept again.
+    // Moscow 1965 became the default look in build 54 (Costume in build 30): everyone gets it once, then a look the
+    // person picks themselves is kept. Until Moscow 1965 has loaded, Costume shows (see loadHD).
     const saved = localStorage.getItem('hopak-look') as LookId | null;
-    if (saved && Object.prototype.hasOwnProperty.call(LOOKS, saved) && localStorage.getItem('hopak-look-v') === '2') state.look = saved;
-    localStorage.setItem('hopak-look-v', '2');
+    if (localStorage.getItem('hopak-look-v') !== '3') localStorage.removeItem('hopak-look');
+    else if (saved && Object.prototype.hasOwnProperty.call(LOOKS, saved)) {
+      lookPicked = true;
+      if (saved === 'hd') wantHD = true; else state.look = saved;
+    }
+    localStorage.setItem('hopak-look-v', '3');
+    hdSlowHere = localStorage.getItem('hopak-hd-slow') === '1';
     const tr = JSON.parse(localStorage.getItem('hopak-trails') || 'null');
     // Build 46 changed the defaults (afterimages off, key poses on): everyone sees them once, then their own choice is kept.
     const trNew = localStorage.getItem('hopak-trails-v') !== '2';
@@ -94,6 +125,7 @@ function start() {
   const figure = new Figure();
   scene.add(figure.root);
   const cur = makePose(), ghostPose = makePose();
+  const curLag = makePose(), ghostLag = makePose();      // the HD dancer's pose a moment before, for his sash's swing
 
   /** Dance time for a moment before the present, following the loop that is playing. */
   function loopTime(t: number) {
@@ -107,7 +139,7 @@ function start() {
   // between them reads as a glitch. So just before a repeat starts again the body turns toward its first pose:
   // a loop that runs straight on blends into the moments before its start (so the motion carries on), and a
   // loop that rests on its last pose turns toward the first one on the spot while it rests.
-  const seamA = makePose(), seamB = makePose();
+  const seamA = makePose(), seamB = makePose(), seamBend = [0, 1, 2, 3].map(() => new T.Vector3());
   let seamOn = true;      // QA scripts switch it off to measure the snap it removes
   const smooth = (x: number) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
   function seamAt(): { k: number; tb: number; inPlace: boolean } | null {
@@ -143,20 +175,175 @@ function start() {
     }
     return w;
   }
-  function blendSeam(P: Pose) {
+  function blendSeam(P: Pose, lag?: Pose) {
     const s = seamOn ? seamAt() : null;
     if (!s || s.k <= 0) return;
     copyPose(seamA, P);
     samplePose(state.move, s.tb, seamB, sampleOpts());
     if (s.inPlace) shiftPose(seamB, P.pel.x - seamB.pel.x, P.pel.z - seamB.pel.z);
     blendPose(P, seamA, seamB, s.k);
+    if (P.bend) { const b = bendAt(s.tb, seamBend); for (let k = 0; k < 4; k++) P.bend[k].lerp(b[k], s.k); }
+    if (P.part !== undefined) P.part += (partAt(s.tb) - P.part) * s.k;
+    if (P.arms !== undefined) P.arms += (armsAt(s.tb) - P.arms) * s.k;
+    if (!lag) return;
+    // the same blend a moment earlier
+    copyPose(seamA, lag);
+    samplePose(state.move, s.inPlace ? s.tb : s.tb - HD_LAG, seamB, sampleOpts());
+    if (s.inPlace) shiftPose(seamB, lag.pel.x - seamB.pel.x, lag.pel.z - seamB.pel.z);
+    blendPose(lag, seamA, seamB, s.k);
   }
   const poseAt = (t: number) => { samplePose(state.move, loopTime(t), ghostPose, sampleOpts()); figure.apply(ghostPose); };
-  const trail = new Trail(figure, poseAt), keyGhosts = new KeyGhosts(figure, poseAt);
+  const figureSource = new FigureSource(figure);
+  const trail = new Trail(figureSource, poseAt), keyGhosts = new KeyGhosts(figureSource, poseAt);
+  // The HD look's dancer (src/hd), loaded the first time that look is picked. Until it is ready the mannequin stands in.
+  let hd: HDDancer | null = null, hdLoading = false, hdTrail: Trail | null = null, hdKeys: KeyGhosts | null = null;
+  let hdSet: HDSetting | null = null;
+  // HD draws each pose a touch smoothed in time: a quarter of it from 0.05 s before and a quarter from 0.05 s after,
+  // blended by bone directions so every limb keeps its length. A traced joint that jumps in one frame then turns
+  // over three or four, as a body would; the beats, the kicks and the landings keep their times. The other looks
+  // keep the traced frames exactly.
+  // It also reads how each elbow and knee bends over the 0.6 s around the pose (rig.ts bendWindow), for the limbs'
+  // twist. Not for the pose a moment before (bend false), which only swings the sash.
+  const SMOOTH = 0.05, raw = Array.from({ length: 13 }, () => makePose()), smC = makePose();
+  function bendAt(t: number, out?: T.Vector3[]) {
+    for (let k = 0; k < 13; k++) samplePose(state.move, t + (k - 6) * SMOOTH, raw[k], sampleOpts());
+    return bendWindow(raw, out);
+  }
+  // HD only: how far the legs part so the boots' shafts never pass through each other (rig.ts partTurn), and how far
+  // the forearms stack apart where they fold across the chest (rig.ts armsApart). Each is read on a fixed grid of
+  // moments 1/30 s apart (the same grid whatever moment is drawn, so scrubbing, slow motion and playback agree), each
+  // moment holding the largest of the 0.13 s either side (a crossing the tracing sweeps through in a frame or two
+  // still parts them round it; the arms' sign kept with its size), then eased over 0.17 s either side, so the limbs
+  // part and close over several frames.
+  const PART_DT = 1 / 30, PART_HOLD = 4, PART_EASE = 0.167;
+  function heldEase(fn: (P: Pose) => number, hold = PART_HOLD, ease = PART_EASE) {
+    const vals = new Map<number, number>(), pose = makePose();
+    let key = '';
+    const grid = (j: number) => {
+      let v = vals.get(j);
+      if (v === undefined) { samplePose(state.move, j * PART_DT, pose, sampleOpts()); v = fn(pose); vals.set(j, v); }
+      return v;
+    };
+    return (t: number) => {
+      const k = state.move.id + '|' + state.mirror;
+      if (k !== key) { vals.clear(); key = k; }
+      const j0 = Math.ceil((t - ease) / PART_DT), j1 = Math.floor((t + ease) / PART_DT);
+      let sum = 0, wsum = 0;
+      for (let j = j0; j <= j1; j++) {
+        let e = 0;
+        for (let i = j - hold; i <= j + hold; i++) { const v = grid(i); if (Math.abs(v) > Math.abs(e)) e = v; }
+        const w = 1 + Math.cos(Math.PI * (j * PART_DT - t) / ease);
+        sum += w * e; wsum += w;
+      }
+      return wsum > 0 ? sum / wsum : 0;
+    };
+  }
+  // (the arms over a shorter hold and easing: folded arms open out fast, and a stack kept after they had opened held
+  // a hand past its reach)
+  const partAt = heldEase(partTurn), armsAt = heldEase(armsApart, 2, 0.1);
+  function hdSample(t: number, out: Pose, bend = true) {
+    if (bend) { out.bend = bendAt(t, out.bend); out.part = partAt(t); out.arms = armsAt(t); }
+    else {
+      out.bend = undefined; out.part = undefined; out.arms = undefined;
+      for (let k = 5; k < 8; k++) samplePose(state.move, t + (k - 6) * SMOOTH, raw[k], sampleOpts());
+    }
+    blendPose(smC, raw[5], raw[7], 0.5);
+    blendPose(out, raw[6], smC, 0.5);
+  }
+  // Each repeat asks for the same frozen poses. Share them between HD trails and
+  // key poses, bounded even for a long capture. The live dancer is always posed afresh.
+  const frozenHD = new Map<number, { pos: Float32Array; nor: Float32Array }>();
+  const hdOn = () => state.look === 'hd' && hd !== null;
+  // Moscow 1965 is chosen for the person (they picked no look) unless this device looks too weak for it: data saver
+  // or a 2G connection, under 4 GB of memory (where the browser says), or a graphics chip that cannot hold the
+  // 8192-pixel-wide view of the city. It also gives way if it ran too slowly here before (see checkSpeed).
+  function hdSuits() {
+    const nav = navigator as Navigator & { deviceMemory?: number; connection?: { saveData?: boolean; effectiveType?: string } };
+    if (hdSlowHere || nav.connection?.saveData || /2g$/.test(nav.connection?.effectiveType ?? '')) return false;
+    if ((nav.deviceMemory ?? 8) < 4) return false;
+    return renderer.capabilities.maxTextureSize >= 8192;
+  }
+  // While Moscow 1965 loads, the button, the note under the looks and a tag at the foot of the view say how far it
+  // has come; Costume (or the look shown before) stays until it is ready, then the view switches over.
+  let hdShare = 0, hdFailed = false, hdTagTimer = 0;
+  function showHDProgress() {
+    const btn = $('look-hd'), tag = $('hdTag'), note = $('lookNote');
+    const loading = wantHD && !hd && hdLoading;
+    btn.classList.toggle('loading', loading);
+    btn.setAttribute('aria-busy', String(loading));
+    if (loading) {
+      const share = meterShare();
+      if (share >= 0) hdShare = Math.max(hdShare, share);       // never runs backward as more files report their size
+      const pct = Math.round(hdShare * 100);
+      const preparing = share < 0 || meter.done >= meter.files;
+      const words = preparing ? 'Getting Moscow 1965 ready.' : `Loading Moscow 1965: ${pct}%.`;
+      btn.style.setProperty('--p', (preparing ? 100 : pct) + '%');
+      tag.textContent = preparing ? 'Moscow 1965: getting ready…' : `Moscow 1965: ${pct}%`;
+      tag.style.setProperty('--p', (preparing ? 100 : pct) + '%');
+      tag.hidden = false;
+      note.textContent = `${words} ${LOOK_NAMES[state.look]} shows until it is ready.`;
+      clearTimeout(hdTagTimer);
+    }
+  }
+  const LOOK_NAMES: Record<LookId, string> = { hd: 'Moscow 1965', folk: 'Costume', studio: 'Studio', blueprint: 'Blueprint', stage: 'Stage' };
+  /** A short message in the tag at the foot of the view, gone after a few seconds. */
+  function flashHDTag(text: string, ms: number) {
+    const tag = $('hdTag');
+    tag.textContent = text; tag.style.setProperty('--p', '0%'); tag.hidden = false;
+    clearTimeout(hdTagTimer);
+    hdTagTimer = window.setTimeout(() => { tag.hidden = true; }, ms);
+  }
+  meter.onChange = () => showHDProgress();
+  function loadHD() {
+    if (hd || hdLoading) return;
+    hdLoading = true; hdFailed = false; hdShare = 0;
+    Object.assign(meter, { got: 0, sized: 0, files: 0, known: 0, done: 0 });
+    showHDProgress();
+    Promise.all([HDDancer.load(dancerUrl, { color: dancerColor, normal: dancerNormal, orm: dancerOrm }),
+      HDSetting.load(renderer, { sky: settingSky, band: settingBand, skyline: settingSkyline, cap: settingCap, near: settingNear, light: settingLight, paving: pavingUrl,
+        granite: graniteUrl, leaves: leavesUrl, lawn: lawnUrl, foliage: foliageUrl, signs: signsUrl })]).then(([d, st]) => {
+      hd = d; hdSet = st; scene.add(st.root, d.root);
+      d.lookAt(cam.position);
+      if (st.env) d.setEnv(st.env, 0.85);
+      const lite = d.lite(0.081);            // the afterimages: a lighter copy of the body, merged on an 8 cm grid
+      const maxFrames = Math.floor(2 * 1024 * 1024 / (lite.count * 6 * Float32Array.BYTES_PER_ELEMENT));
+      let time = 0;
+      const at = (t: number) => { time = loopTime(t); };
+      const ghosts = { ...lite, bake(pos: Float32Array, nor: Float32Array) {
+        const cached = frozenHD.get(time);
+        if (cached) { pos.set(cached.pos); nor.set(cached.nor); return; }
+        hdSample(time, ghostPose); hdSample(time - HD_LAG, ghostLag, false);
+        d.apply(ghostPose, ghostLag);
+        lite.bake(pos, nor);
+        if (frozenHD.size < maxFrames) frozenHD.set(time, { pos: pos.slice(), nor: nor.slice() });
+      } };
+      hdTrail = new Trail(ghosts, at); hdKeys = new KeyGhosts(ghosts, at);
+      hdLoading = false;
+      if (wantHD) { state.look = 'hd'; flashHDTag('Moscow 1965 is on', 2500); }
+      else $('hdTag').hidden = true;
+      applyLook();
+    }).catch(err => {
+      console.warn('The HD dancer could not load:', err);
+      hdLoading = false; hdFailed = true;
+      const asked = wantHD && lookPicked;
+      wantHD = false;
+      applyLook();
+      if (asked) flashHDTag('Moscow 1965 did not load', 5000); else $('hdTag').hidden = true;
+    });
+  }
+  /** The person taps a look. Moscow 1965 that has not loaded yet starts loading and shows once it is ready. */
+  function pickLook(k: LookId) {
+    lookPicked = true;
+    try { localStorage.setItem('hopak-look', k); } catch (err) { /* optional */ }
+    wantHD = k === 'hd';
+    if (wantHD && !hd) { loadHD(); applyLook(); return; }
+    if (!wantHD && hdLoading) $('hdTag').hidden = true;
+    state.look = k; applyLook();
+  }
   const ribbons = new Ribbons(), footprints = new Footprints();
   let tracks: Tracks | null = null, keyTimes: number[] = [];
   /** Forget everything the trails have worked out (after the move, loop, mirror or costume changes). */
-  function resetTrails() { trail.reset(); keyGhosts.reset(); tracks = null; }
+  function resetTrails() { trail.reset(); keyGhosts.reset(); hdTrail?.reset(); hdKeys?.reset(); frozenHD.clear(); tracks = null; }
   // The rug is laid where the loop is danced, and made bigger when the dancer travels further than it reaches, so
   // a travelling move never runs off its edge. A move danced near the middle keeps the rug where it always is.
   const RUG_REACH = 2.15;            // metres from the rug's middle that its pattern covers, at its normal size
@@ -186,7 +373,7 @@ function start() {
   // ---------- Looks ----------
   /** The small left/right key shows whenever the figure or the trails are coloured by side. */
   function showLegend() {
-    const lr = state.look === 'folk' ? 'red, the right is green' : state.look === 'stage' ? 'rose, the right is teal' : 'orange, the right is teal';
+    const lr = state.look === 'folk' || state.look === 'hd' ? 'red, the right is green' : state.look === 'stage' ? 'rose, the right is teal' : 'orange, the right is teal';
     for (const id of ['miniLegend', 'legendFull']) {
       const el = document.getElementById(id);
       if (el) el.setAttribute('aria-label', "The dancer's left is " + lr);
@@ -204,7 +391,7 @@ function start() {
     const sided = state.trails.ribbons || state.trails.prints || state.trails.next;
     for (const p of figure.parts) {
       const isJoint = p.role.startsWith('joint');
-      const dressed = state.look === 'folk';
+      const dressed = state.look === 'folk' || state.look === 'hd';
       // Hip balls wear the body colour outside the costume: a darker dome on each side of the seat read badly from behind.
       let mat = dressed ? M[p.dress] : p.tone ? M[p.tone] : isJoint && p.role !== 'jointLeg' ? M.joint : M.body;
       let wire = M.wire;
@@ -222,7 +409,13 @@ function start() {
       if (L.wire) p.wire.material = wire;
       p.mesh.castShadow = !L.wire && p.role !== 'face';      // the face's small parts add nothing to the shadow
     }
-    figure.setCostume(state.look === 'folk');
+    figure.setCostume(state.look === 'folk' || state.look === 'hd');
+    if (hd) { hd.setHighlight(state.highlight); hd.root.visible = hdOn(); }
+    if (hdSet) hdSet.root.visible = hdOn();
+    // the terrace's lawns, woods and path run on beyond the other looks' 80 m (their pixels stay as they were)
+    cam.far = hdOn() ? 240 : 80; cam.updateProjectionMatrix();
+    floor.visible = !hdOn();                // the terrace's own paving replaces the rug
+    figure.root.visible = !hdOn();
     showLegend();
     resetTrails();
   }
@@ -236,11 +429,19 @@ function start() {
     key.color.setHex(L.key[0]); key.intensity = L.key[1];
     rim.visible = !!L.rim;
     if (L.rim) { rim.color.setHex(L.rim[0]); rim.intensity = L.rim[1]; rim.position.fromArray(L.rim[2]); }
-    shadowPlane.visible = L.shadow > 0; shadowMat.opacity = L.shadow;
-    trail.setBlending(L.ghost.add); keyGhosts.setBlending(L.ghost.add);
+    rim.target.position.set(0, 0, 0); rim.target.updateMatrixWorld();     // HD moves it each frame (see frame())
+    shadowPlane.visible = L.shadow > 0 && !hdOn(); shadowMat.opacity = L.shadow;     // the terrace's paving takes HD's shadow itself
+    renderer.toneMapping = L.tone ? T.ACESFilmicToneMapping : T.NoToneMapping;
+    renderer.toneMappingExposure = L.tone ?? 1;
+    for (const g of [trail, keyGhosts, hdTrail, hdKeys]) g?.setBlending(L.ghost.add);
     applyMaterials();
-    for (const k of LOOK_ORDER) $('look-' + k).setAttribute('aria-pressed', String(k === state.look));
-    try { localStorage.setItem('hopak-look', state.look); } catch (err) { /* optional */ }
+    // Moscow 1965 on its way counts as the chosen look: its button shows how far it has loaded.
+    const chosen = wantHD ? 'hd' : state.look;
+    for (const k of LOOK_ORDER) $('look-' + k).setAttribute('aria-pressed', String(k === chosen));
+    // the look in use, named and described under the buttons (a button's title shows only to a mouse)
+    $('lookNote').textContent = $('look-' + state.look).title
+      + (hdFailed && state.look !== 'hd' ? '. Moscow 1965 could not load: tap it to try again.' : '');
+    showHDProgress();
   }
 
   // ---------- Camera ----------
@@ -253,10 +454,12 @@ function start() {
     view.taz = az + 2 * Math.PI * Math.round((view.taz - az) / (2 * Math.PI));
     view.tpol = pol; view.tzoom = zoom;
   }
-  /** Distance that keeps a dancer, with jumps, kicks and travel toward the camera, inside the free part of the view. */
+  /** Distance that keeps a dancer, with jumps, kicks and travel toward the camera, inside the free part of the view.
+   *  (HD: a little closer on a narrow screen, where the width decides it: there the scenery would take two thirds of
+   *  the picture and the dancer a third of its height.) */
   function fitDist() {
     const v = T.MathUtils.degToRad(32) / 2, h = Math.atan(Math.tan(v) * cam.aspect);
-    return Math.max(1.6 / Math.sin(v), 1.15 / Math.sin(h));
+    return Math.max(1.6 / Math.sin(v), (hdOn() ? 1.0 : 1.15) / Math.sin(h));
   }
   // The part of the view not covered by the move name above and the caption below. The figure is framed in it.
   const free = { w: 1, h: 1, top: 0, bottom: 0 };
@@ -347,7 +550,7 @@ function start() {
     $('playText').textContent = on ? 'Pause' : 'Play';
   }
   $('play').addEventListener('click', () => setPlaying(!state.playing));
-  for (const k of LOOK_ORDER) $('look-' + k).addEventListener('click', () => { state.look = k; applyLook(); });
+  for (const k of LOOK_ORDER) $('look-' + k).addEventListener('click', () => pickLook(k));
   const speedBtns = [...document.querySelectorAll<HTMLElement>('[data-speed]')];
   for (const b of speedBtns) b.addEventListener('click', () => {
     state.speed = parseFloat(b.dataset.speed!);
@@ -569,7 +772,7 @@ function start() {
     let k: { t: number; label: string } | undefined, nk: { t: number; label: string } | undefined;
     for (const q of state.move.keys) {
       if (q.t < L.t0 - 0.05 || q.t > L.t1 + 0.05) continue;
-      if (q.t <= state.t + 0.02) k = q; else if (!nk) nk = q;
+      if (q.t <= state.t + 0.1) k = q; else if (!nk) nk = q;        // a pose a moment away counts as reached
     }
     const near = k && (state.t - k.t <= 0.6 || !nk);
     // Dancing along at full or near-full speed, step captions would flash past faster than they can be read:
@@ -714,13 +917,13 @@ function start() {
     welcome.hidden = false; welcome.classList.add('again'); $('welcomeLearn').textContent = 'Got it';
     if (app.classList.contains('toolsOpen')) openTools(false); $('welcomeLearn').focus();
   });
-  // The buttons that open tools say how many tools wait behind them: each trail, the looks, the film, and in the
+  // The buttons that open tools say how many tools wait behind them: the looks, each trail, the film, and in the
   // phone sheet also the views and highlights.
   const toolCount = (root: ParentNode) => root.querySelectorAll('[data-tool], .tile').length;
   const tools = $('tools'), extras = [...tools.querySelectorAll('.extra')];
   const nMore = extras.reduce((n, g) => n + toolCount(g), 0), nAll = toolCount(tools);
   $('moreCount').textContent = `+${nMore}`;
-  $('moreTools').setAttribute('aria-label', `More tools: ${nMore} more, trails, looks and the film`);
+  $('moreTools').setAttribute('aria-label', `More tools: ${nMore} more, looks, trails and the film`);
   $('toolsCount').textContent = String(nAll);
   $('toolsOpen').setAttribute('aria-label', `Tools, ${nAll}`);
   $('moreTools').addEventListener('click', () => {
@@ -805,12 +1008,12 @@ function start() {
   const euler = new T.Euler(0, 0, 0, 'YXZ');
   let qaCam: { pos: number[]; look: number[]; fov: number } | null = null;
   const qaLook = new T.Vector3();
-  let drawnBehindTitle = false;
+  let drawnBehindTitle = false, windT = 0;
   // A paused, settled picture is not drawn again until something changes: what is shown depends only on these.
   let awakeUntil = 0;
   const sigOf = () => [state.t, state.hold, state.fs?.kind, state.fs?.left, state.move.id, state.loop.id, state.mirror, state.look, state.highlight, state.film,
     state.speed, view.taz, view.tpol, view.tzoom, free.w, free.h, free.top, free.bottom, renderer.getPixelRatio(),
-    TRAIL_KINDS.map(k => +state.trails[k]).join(''), RIBBON_PARTS.map(k => +state.parts[k]).join(''), qaCam ? qaCam.pos.join(',') : ''].join('|');
+    TRAIL_KINDS.map(k => +state.trails[k]).join(''), RIBBON_PARTS.map(k => +state.parts[k]).join(''), qaCam ? qaCam.pos.join(',') : '', hd ? 1 : 0].join('|');
   // Any touch, click, key or scroll keeps drawing for a moment, whatever it changed.
   for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'keydown', 'click', 'input']) addEventListener(ev, () => { awakeUntil = performance.now() + 600; }, { capture: true, passive: true });
   function frame(now: number) {
@@ -854,8 +1057,9 @@ function start() {
         }
       }
     }
-    samplePose(state.move, state.t, cur, sampleOpts());
-    blendSeam(cur);
+    if (hdOn()) { hdSample(state.t, cur); hdSample(state.t - HD_LAG, curLag, false); }
+    else { samplePose(state.move, state.t, cur, sampleOpts()); cur.bend = undefined; cur.part = undefined; cur.arms = undefined; }
+    blendSeam(cur, hdOn() ? curLag : undefined);
 
     // The view follows the dancer's travel across the floor, but not the jumps.
     const follow = snapTarget ? 1 : 1 - Math.exp(-dt * 4);
@@ -883,38 +1087,73 @@ function start() {
       cam.lookAt(target);
     }
     const look = LOOKS[state.look];
+    // The flags fly on the time the picture is drawn, so they rest with a paused, unchanging view and never jump.
+    if (hdSet && hdOn()) { windT += dt; hdSet.update(cam, windT, target); }
     key.position.fromArray(look.key[2]).add(new T.Vector3(target.x, 0, target.z));
     key.target.position.set(target.x, 0.7, target.z);
+    if (hdOn() && look.rim) {
+      // HD: the sky catches his outline from behind, whichever way the camera looks. It lights him only (the second pass).
+      const bx = target.x - cam.position.x, bz = target.z - cam.position.z, bl = Math.hypot(bx, bz) || 1;
+      rim.position.set(target.x + (4 * bx - 1.5 * bz) / bl, 3.2, target.z + (4 * bz + 1.5 * bx) / bl);
+      rim.target.position.set(target.x, 1, target.z); rim.target.updateMatrixWorld();
+    }
 
     const TR = state.trails;
     if (!tracks) { tracks = buildTracks(state.move, sampleOpts()); keyTimes = keysInLoop().map(k => k.t); }
-    if (TR.after) trail.update(state.t);
-    if (TR.poses || TR.next) keyGhosts.update(state.t, keyTimes, TR.poses, TR.next);
-    figure.apply(cur);
+    const HD = hdOn(), tr = HD ? hdTrail! : trail, kg = HD ? hdKeys! : keyGhosts;
+    if (TR.after) tr.update(state.t);
+    if (TR.poses || TR.next) kg.update(state.t, keyTimes, TR.poses, TR.next);
+    if (HD) { hd!.apply(cur, curLag); hd!.glint(cam); hd!.shadeFeet(); } else figure.apply(cur);
     if (TR.ribbons) ribbons.update(tracks, state.t, state.loop, state.parts);
+    footprints.bold = hdOn();
     if (TR.prints || TR.next) footprints.update(tracks, state.t, TR.prints, TR.next, look.lr);
     updateReadouts();
 
     renderer.setClearColor(bgColor, 1);
     renderer.clear();
     renderer.shadowMap.needsUpdate = true;
+    const rimOnHim = hdOn() && !!look.rim;
+    if (rimOnHim) rim.intensity = 0;      // the terrace keeps its own light, not one that turns with the camera
     cam.layers.set(0);
     renderer.render(scene, cam);
     // Trails never write depth and are drawn before the present pose, which then covers them: floor marks first, figures next, ribbons last.
     if (TR.prints || TR.next) footprints.draw(renderer, cam);
-    if (TR.poses || TR.next) keyGhosts.draw(renderer, cam, look, state.highlight);
-    if (TR.after) trail.draw(renderer, cam, look, state.highlight);
+    if (TR.poses || TR.next) kg.draw(renderer, cam, look, state.highlight);
+    if (TR.after) tr.draw(renderer, cam, look, state.highlight);
     if (TR.ribbons) ribbons.draw(renderer, cam, look.lr, look.ghost.add);
     renderer.clearDepth();           // the present pose always draws over its own trail
+    if (rimOnHim) rim.intensity = look.rim![1];
     cam.layers.set(1);
     renderer.render(scene, cam);
     drawnSig = sigOf();
+    checkSpeed(now);
     requestAnimationFrame(frame);
+  }
+  // Moscow 1965 chosen for the person (not by them) is timed over its first 120 frames of dancing after the first 30:
+  // if half of them take longer than 55 ms (under about 18 frames a second), this device is too slow for it, so
+  // Costume comes back and Moscow 1965 is not chosen for them again here. Picking it by hand always keeps it.
+  const speedCheck = { last: 0, gaps: [] as number[], done: false };
+  function checkSpeed(now: number) {
+    const c = speedCheck;
+    if (c.done || lookPicked || !hdOn() || !state.playing || document.hidden) { c.last = 0; return; }
+    if (c.last && now - c.last < 250) c.gaps.push(now - c.last);       // a longer gap is a pause, not a slow frame
+    c.last = now;
+    if (c.gaps.length < 150) return;
+    c.done = true;
+    const g = c.gaps.slice(30).sort((a, b) => a - b);
+    if (g[g.length >> 1] <= 55) return;
+    try { localStorage.setItem('hopak-hd-slow', '1'); } catch (err) { /* optional */ }
+    hdSlowHere = true; wantHD = false; state.look = 'folk';
+    applyLook();
+    $('lookNote').textContent += '. Moscow 1965 ran slowly here, so Costume is on; tap Moscow 1965 to use it anyway.';
+    flashHDTag('Slow here: Costume is on', 5000);
   }
 
   setMove(state.move);
   setPlaying(state.playing);
+  if (!lookPicked) wantHD = hdSuits();
   applyLook();
+  if (wantHD) loadHD();
   showTrails();
   // For the still-picture script: jump the camera to where it is heading, so that slow software rendering cannot leave it part way.
   const snapView = () => { view.az = view.taz; view.pol = view.tpol; view.zoom = view.tzoom; snapTarget = true; };
@@ -937,7 +1176,9 @@ function start() {
     return renderOffline(ev, sec).then(buf => ({ buf, ev }));
   };
   (window as unknown as { __hopak: unknown }).__hopak = { title, state, figure, setQaCam: (c: typeof qaCam) => { qaCam = c; if (!c) applyProjection(); }, music, followAt, followMusic, setFilm, goTo, snapView, setTrails, setMove: (id: string) => setMove(MOVES.find(m => m.id === id) ?? MOVES[0]),
-    pose: cur, seam: (on: boolean) => { seamOn = on; } };
+    pose: cur, seam: (on: boolean) => { seamOn = on; }, hd: () => hd, renderer, cam,
+    sample: (t: number) => { samplePose(state.move, t, ghostPose, sampleOpts()); return ghostPose; },
+    sampleHD: (t: number) => { hdSample(t, ghostPose); return ghostPose; } };
   requestAnimationFrame(frame);
 }
 

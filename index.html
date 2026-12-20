@@ -61,6 +61,7 @@
       <span class="meta">
         <span class="tag" id="hlTag" hidden>Legs highlighted</span>
         <span class="tag mirrored" id="mirrorTag" hidden>Mirrored</span>
+        <span class="tag hdTag" id="hdTag" role="status" hidden></span>
         <span class="legend mini" id="miniLegend" aria-label="The dancer's left is orange, the right is teal"><i class="dot left"></i>L <i class="dot right"></i>R</span>
         <span class="beatCount" id="beatCount" title="The count: 1 to 8, one number a beat" hidden>1</span>
         <span class="clock" id="clock" hidden></span>
@@ -147,7 +148,18 @@
             <button class="btn" id="hl-arms" data-hl="arms" aria-pressed="false">Arms</button>
         </div>
       </div>
-      <button class="btn moreToggle" id="moreTools" aria-expanded="false" aria-controls="trails"><span class="moreText"><b>More tools</b><small>Trails, looks, the film</small></span><i class="count" id="moreCount" aria-hidden="true"></i><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 6 5 5 5-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <button class="btn moreToggle" id="moreTools" aria-expanded="false" aria-controls="trails"><span class="moreText"><b>More tools</b><small>Looks, trails, the film</small></span><i class="count" id="moreCount" aria-hidden="true"></i><svg class="chev" viewBox="0 0 16 16" aria-hidden="true"><path d="m3 6 5 5 5-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <div class="group extra">
+        <span class="label" id="lblLook">Look</span>
+        <div class="seg looks" data-tool role="group" aria-labelledby="lblLook">
+          <button class="btn" id="look-hd" data-look="hd" aria-pressed="false" title="Moscow 1965: a detailed dancer on the Lenin Hills terrace, where the 1965 film was shot; red is his left (boot, trouser stripe, cuff and sleeve bands), green his right">Moscow 1965</button>
+          <button class="btn" id="look-folk" data-look="folk" aria-pressed="true" title="Hopak costume: red boot left, green boot right">Costume</button>
+          <button class="btn" id="look-studio" data-look="studio" aria-pressed="false" title="Plain mannequin on a light floor">Studio</button>
+          <button class="btn" id="look-blueprint" data-look="blueprint" aria-pressed="false" title="Glowing lines on dark blue">Blueprint</button>
+          <button class="btn" id="look-stage" data-look="stage" aria-pressed="false" title="Spotlit on a dark stage">Stage</button>
+        </div>
+        <p class="hint lookNote" id="lookNote" aria-live="polite"></p>
+      </div>
       <div class="group trails extra" id="trails">
         <div class="trailsHead">
           <span class="label" id="lblTrails">Trails</span>
@@ -165,15 +177,6 @@
           <button class="btn" id="rb-feet" aria-pressed="true">Feet</button>
           <button class="btn" id="rb-head" aria-pressed="false">Head</button>
           <button class="btn" id="rb-hips" aria-pressed="false">Hips</button>
-        </div>
-      </div>
-      <div class="group extra">
-        <span class="label" id="lblLook">Look</span>
-        <div class="seg looks" data-tool role="group" aria-labelledby="lblLook">
-          <button class="btn" id="look-folk" data-look="folk" aria-pressed="true" title="Hopak costume: red boot left, green boot right">Costume</button>
-          <button class="btn" id="look-studio" data-look="studio" aria-pressed="false" title="Plain mannequin on a light floor">Studio</button>
-          <button class="btn" id="look-blueprint" data-look="blueprint" aria-pressed="false" title="Glowing lines on dark blue">Blueprint</button>
-          <button class="btn" id="look-stage" data-look="stage" aria-pressed="false" title="Spotlit on a dark stage">Stage</button>
         </div>
       </div>
       <div class="group help extra">

@@ -1,0 +1,222 @@
+{"credit":"3D art from Hopak Trainer, © 2026 Edwin RodMen. https://github.com/VibezZzCoder/hopak-trainer. Not for reuse: see LICENSE.",
+ "joints": {
+  "pel": [
+   0.0,
+   0.985,
+   0.0
+  ],
+  "chest": [
+   0.0,
+   1.42,
+   0.0
+  ],
+  "neck": [
+   0.0,
+   1.605,
+   0.0
+  ],
+  "head": [
+   0.0,
+   1.795,
+   0.0
+  ],
+  "hipR": [
+   -0.1,
+   0.965,
+   0.0
+  ],
+  "knR": [
+   -0.147038,
+   0.517465,
+   0.0
+  ],
+  "anR": [
+   -0.194076,
+   0.06993,
+   0.0
+  ],
+  "toR": [
+   -0.194076,
+   0.03493,
+   0.207063
+  ],
+  "baR": [
+   -0.194076,
+   0.03293,
+   0.14
+  ],
+  "shR": [
+   -0.2,
+   1.57,
+   0.0
+  ],
+  "elR": [
+   -0.386408,
+   1.347847,
+   0.0
+  ],
+  "haR": [
+   -0.553533,
+   1.148676,
+   0.0
+  ],
+  "tipR": [
+   -0.585673,
+   1.110373,
+   0.0
+  ],
+  "hipL": [
+   0.1,
+   0.965,
+   0.0
+  ],
+  "knL": [
+   0.147038,
+   0.517465,
+   0.0
+  ],
+  "anL": [
+   0.194076,
+   0.06993,
+   0.0
+  ],
+  "toL": [
+   0.194076,
+   0.03493,
+   0.207063
+  ],
+  "baL": [
+   0.194076,
+   0.03293,
+   0.14
+  ],
+  "shL": [
+   0.2,
+   1.57,
+   0.0
+  ],
+  "elL": [
+   0.386408,
+   1.347847,
+   0.0
+  ],
+  "haL": [
+   0.553533,
+   1.148676,
+   0.0
+  ],
+  "tipL": [
+   0.585673,
+   1.110373,
+   0.0
+  ]
+ },
+ "bones": [
+  "pelvis",
+  "spine",
+  "chest",
+  "neck",
+  "head",
+  "upperarmR",
+  "forearmR",
+  "handR",
+  "thighR",
+  "shinR",
+  "footR",
+  "shoulderXR",
+  "elbowXR",
+  "wristXR",
+  "hipXR",
+  "kneeXR",
+  "ankleXR",
+  "upperarmL",
+  "forearmL",
+  "handL",
+  "thighL",
+  "shinL",
+  "footL",
+  "shoulderXL",
+  "elbowXL",
+  "wristXL",
+  "hipXL",
+  "kneeXL",
+  "ankleXL",
+  "tailA1",
+  "tailA2",
+  "tailB1",
+  "tailB2",
+  "eyeR",
+  "eyeL",
+  "toeR",
+  "toeL"
+ ],
+ "armOut": 0.6981317007977318,
+ "legOut": 0.10471975511965978,
+ "eyes": {
+  "eyeR": [
+   -0.0298,
+   1.791,
+   0.0702
+  ],
+  "eyeL": [
+   0.0298,
+   1.791,
+   0.0702
+  ]
+ },
+ "pieces": {
+  "shirt": "linen",
+  "trousers": "wool",
+  "eyes": "eye",
+  "sash": "sash",
+  "bootR": "leatherR",
+  "handR": "skin",
+  "bootL": "leatherL",
+  "handL": "skin",
+  "iris": "iris",
+  "pupil": "pupil",
+  "tails": "sash",
+  "tie": "sash",
+  "soleR": "sole",
+  "soleL": "sole",
+  "head": "skin",
+  "facehair": "hair"
+ },
+ "tails": {
+  "knot": [
+   0.124506,
+   1.101,
+   -0.086342
+  ],
+  "out": [
+   0.708696,
+   0.0,
+   -0.705514
+  ],
+  "across": [
+   0.705514,
+   0.0,
+   0.708696
+  ],
+  "ends": {
+   "A": {
+    "top": [
+     0.116059,
+     1.081,
+     -0.103332
+    ],
+    "len1": 0.115,
+    "len": 0.25
+   },
+   "B": {
+    "top": [
+     0.149594,
+     1.081,
+     -0.080275
+    ],
+    "len1": 0.1,
+    "len": 0.215
+   }
+  }
+ }
+}

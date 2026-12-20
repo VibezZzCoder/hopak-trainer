@@ -5,7 +5,7 @@
 // Free to use and share unchanged with the credits intact; no selling, rebranding or reuse. See LICENSE.
 import * as T from 'three';
 
-export type LookId = 'studio' | 'blueprint' | 'folk' | 'stage';
+export type LookId = 'studio' | 'blueprint' | 'folk' | 'stage' | 'hd';
 export interface Look {
   name: string; bg: number; trail: [number, number];
   /** Key poses left behind, and the pose still to come. */
@@ -13,8 +13,14 @@ export interface Look {
   /** Right, left and middle: the same three colours on ribbons, footprints, hands and feet. Right is cool, left is warm, in every look. */
   lr: [number, number, number];
   ghost: { add: boolean; base: number; rim: number; pow: number; peak: number };
+  /** How much stronger than other looks' the key poses are drawn (default 1). */
+  poseAlpha?: number;
+  /** The key poses' rim, where their outline is drawn (default 0.5). */
+  poseRim?: number;
   wire: boolean; keepColours: boolean;
   hemi: [number, number, number]; key: [number, number, number[]]; rim: [number, number, number[]] | null; shadow: number;
+  /** Filmic tone mapping at this exposure (HD only, to sit with its Blender-graded surroundings); none when left out. */
+  tone?: number;
 }
 
 export const LOOKS: Record<LookId, Look> = {
@@ -33,13 +39,28 @@ export const LOOKS: Record<LookId, Look> = {
     wire: false, keepColours: true,
     hemi: [0xffffff, 0xCDBB98, 1.5], key: [0xFFF3E0, 2.4, [2.2, 4.5, 3]], rim: [0xFFE7C2, 0.8, [-3, 2.5, -3]], shadow: 0.22,
   },
+  // HD: the Blender-made dancer on the hilltop where the 1965 film was shot, in summer sun (src/hd).
+  hd: {
+    // on the grey granite: amber afterimages and pale aqua key poses, violet next pose; a little more solid than the
+    // other looks', so the paving's speckle does not show through them (batch 22: on the darker field laid where he
+    // dances, the dark teal key poses were as dark as the stone, 1.2-1.4 to 1, round 13; pale aqua is about 1.6 to 1
+    // there, and light against the balustrade and the trees behind him; batch 24: the next pose a light violet, the
+    // others' deep purple being darker than the field, round 14)
+    // (batch 27: amber afterimages, not blue: a step lighter than the sharovary's navy, the legs melted into them, round
+    // 17; and the ghosts' rims stronger against the white shirt)
+    name: 'HD', bg: 0xC4D6E8, trail: [0xE08A12, 0xFFC45A], pose: 0xB0F4F8, next: 0xD48CFF, lr: [0x0F7B4A, 0xC8102E, 0x5E5243], ghost: { add: false, base: 0.42, rim: 0.86, pow: 1.5, peak: 0.94 },
+    poseAlpha: 2,       // (at the others' strength the key poses all but vanished on the granite)
+    poseRim: 0.8,       // (batch 27: pale over the white shirt, they lost their edge, round 17)
+    wire: false, keepColours: true,
+    hemi: [0xDCE8F6, 0xA39582, 1.25], key: [0xFFF0D8, 2.9, [4.66, 5.66, 2.48]], rim: [0xC4D8FF, 0.95, [-3, 2.5, -3]], shadow: 0.34, tone: 1,
+  },
   stage: {
     name: 'Stage', bg: 0x150F1C, trail: [0xFFB23E, 0xD43F8D], pose: 0xCDB8E8, next: 0x9EF0FF, lr: [0x3DDBD9, 0xFF4F6E, 0xF6EDE0], ghost: { add: true, base: 0.16, rim: 0.9, pow: 2.0, peak: 0.95 },
     wire: false, keepColours: false,
     hemi: [0x9A7ABF, 0x1A1020, 0.7], key: [0xFFD9A0, 3.4, [0.6, 5.5, 2.4]], rim: [0xE0409A, 1.9, [-2.5, 2.2, -3.2]], shadow: 0.55,
   },
 };
-export const LOOK_ORDER: LookId[] = ['folk', 'studio', 'blueprint', 'stage'];
+export const LOOK_ORDER: LookId[] = ['hd', 'folk', 'studio', 'blueprint', 'stage'];
 
 function std(color: number, roughness: number, extra: T.MeshStandardMaterialParameters = {}) {
   return new T.MeshStandardMaterial({ color, roughness, metalness: 0, ...extra });
@@ -142,6 +163,7 @@ function costume(): Record<string, T.Material> {
   };
 }
 
+const FOLK = costume();
 export const MATS: Record<LookId, Record<string, T.Material>> = {
   studio: {
     body: std(0xD9B98C, 0.55), joint: std(0xB89263, 0.5),
@@ -159,7 +181,9 @@ export const MATS: Record<LookId, Record<string, T.Material>> = {
     right: basic(0x10305A, solidOffset), left: basic(0x10305A, solidOffset),
     wireRight: basic(0x5CF2C8, { wireframe: true }), wireLeft: basic(0xFFA552, { wireframe: true }),
   },
-  folk: costume(),
+  folk: FOLK,
+  // The HD dancer wears its own materials (src/hd/dancer.ts); the mannequin, shown while it loads, wears the costume.
+  hd: FOLK,
   stage: {
     body: std(0xEDE3D4, 0.5, { metalness: 0.05 }),
     eye: std(0x2A1A12, 0.35), glint: basic(0xFFFFFF), brow: std(0x4A3628, 0.6), mouth: std(0x8E3A30, 0.6),
@@ -251,6 +275,15 @@ export function floorTexture(kind: LookId, maxAniso: number) {
       g.restore();
     }
     frontMark(g, C, M, 1.45, '#C8102E', false);
+  } else if (kind === 'hd') {
+    // Shown only until the hilltop loads: the terrace's grey paving slabs.
+    g.fillStyle = '#B8B3A9'; g.fillRect(0, 0, S, S);
+    g.strokeStyle = 'rgba(60,55,48,0.35)'; g.lineWidth = 2;
+    for (let i = -6; i <= 6; i++) {
+      g.beginPath(); g.moveTo(C + (i + 0.5) * 0.6 * M, 0); g.lineTo(C + (i + 0.5) * 0.6 * M, S);
+      g.moveTo(0, C + (i + 0.5) * 0.6 * M); g.lineTo(S, C + (i + 0.5) * 0.6 * M); g.stroke();
+    }
+    edgeFade(g, C, L.bg, 0.86);
   } else {
     g.fillStyle = '#2B1E25'; g.beginPath(); g.arc(C, C, 2.5 * M, 0, 7); g.fill();
     g.save(); g.beginPath(); g.arc(C, C, 2.5 * M, 0, 7); g.clip();

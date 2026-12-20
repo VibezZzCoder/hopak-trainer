@@ -2,7 +2,7 @@
 
 **Learn the hopak, move by move, with a 3D dancer.**
 
-<p align="center"><img src="docs/squat-kicks.gif" width="880" alt="Hopak Trainer showing squat kicks with a deep straddle: the 3D dancer kicks from a low squat, with fading afterimages and numbered footprints, beside the app's playback controls."></p>
+<p align="center"><img src="docs/squat-kicks.gif" width="880" alt="Hopak Trainer showing squat kicks with a deep straddle: the 3D dancer kicks from a low squat on a granite terrace above the Moscow river, with fading afterimages and numbered footprints, beside the app's playback controls."></p>
 
 ▶ **Open the app: <https://vibezzzcoder.github.io/hopak-trainer/>**. It runs in the browser on phones,
 tablets and computers, in portrait or landscape, by touch or mouse. Nothing to install,
@@ -15,7 +15,7 @@ down and follow.
 
 ## What you can do
 
-<p align="center"><img src="docs/desktop-and-phone.png" width="800" alt="The app on a computer and on a phone: the same squat kick, with the move list, playback speed, Follow along and view buttons."></p>
+<p align="center"><img src="docs/desktop-and-phone.png" width="800" alt="The app on a computer and on a phone: the same squat kick on the Moscow 1965 terrace, with the move list, playback speed, Follow along and view buttons."></p>
 
 - **Pick any move** from the list, in English with the Ukrainian name where one is known.
 - **Turn the dancer** by dragging, and zoom in. See a step from the front, the side or above.
@@ -25,6 +25,9 @@ down and follow.
   It doubles as a cardio workout.
 - **See how a move flows** with trails: afterimages, key poses left behind, ribbons drawn
   by the hands or feet, numbered footprints, and a preview of the next pose.
+- **Choose a look**: Moscow 1965 (a detailed dancer on the Lenin Hills terrace where the
+  film was shot, the default where the device can run it smoothly), the hopak costume,
+  a plain mannequin, a blueprint or a spotlit stage.
 - **Tell left from right** at a glance: the red boot is the dancer's left, the green boot
   his right. Mirror the move if you learn better facing it.
 - **Watch the original film** from the title screen (it plays in YouTube's own player).
@@ -77,8 +80,11 @@ pictures or music from that film, and it is not connected with or endorsed by th
 ensemble. The hopak itself is a traditional dance and belongs to everyone.
 
 Built with [three.js](https://threejs.org/) (MIT License) and the fonts Unbounded and
-Manrope (SIL Open Font License), which keep their own licences. Everything you see, the dancer, his costume and the
-title cartoon, is drawn by the app's own code. Full notices: [`NOTICE.md`](NOTICE.md).
+Manrope (SIL Open Font License), which keep their own licences. The dancers, their costumes,
+the Moscow 1965 terrace and the title cartoon are the app's own art: drawn by its code, or
+made for it in Blender. The Moscow 1965 dancer's face starts from
+[MakeHuman](https://www.makehumancommunity.org/)'s public-domain (CC0) head.
+Full notices: [`NOTICE.md`](NOTICE.md).
 
 ## Running it yourself
 

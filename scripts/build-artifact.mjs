@@ -10,6 +10,7 @@
 import { build } from 'esbuild';
 import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import path from 'node:path';
 import { credits, headerLines } from './credit-lines.mjs';
 
 // A step to run before the build, where there is one.
@@ -28,8 +29,16 @@ const body = html.split('<!--app-->')[1].split('<!--/app-->')[0].trim();
 // The fonts go inside the page too, so a single-file copy asks no other server for anything.
 const css = readFileSync('src/style.css', 'utf8').replace(/url\(\.\/fonts\/([\w-]+\.woff2)\)/g,
   (m, f) => `url(data:font/woff2;base64,${readFileSync('src/fonts/' + f).toString('base64')})`);
+// Files imported with ?url (the HD dancer's mesh and pictures) go inside the page as data: addresses, which the app
+// decodes itself, so the single page still asks no server for anything.
+const MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp' };
+const inline = { name: 'inline-url', setup(b) {
+  b.onResolve({ filter: /\?url$/ }, a => ({ path: path.join(a.resolveDir, a.path.slice(0, -4)), namespace: 'inline-url' }));
+  b.onLoad({ filter: /.*/, namespace: 'inline-url' }, a => ({ loader: 'js',
+    contents: `export default ${JSON.stringify(`data:${MIME[path.extname(a.path)] ?? 'application/octet-stream'};base64,${readFileSync(a.path).toString('base64')}`)};` }));
+} };
 const out = await build({ entryPoints: ['src/main.ts'], bundle: true, minify: true, format: 'iife', target: 'es2020', write: false,
-  loader: { '.json': 'json' }, legalComments: 'none', define: { __LEGAL__: JSON.stringify(legal), __SITE__: 'false' },
+  loader: { '.json': 'json' }, legalComments: 'none', define: { __LEGAL__: JSON.stringify(legal), __SITE__: 'false' }, plugins: [inline],
   banner: { js: '/*!\n' + notice.map(l => ' * ' + l).join('\n') + '\n */' } });
 const js = out.outputFiles[0].text.replace(/<\/script/g, '<\\/script');
 mkdirSync('dist', { recursive: true });

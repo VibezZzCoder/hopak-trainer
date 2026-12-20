@@ -81,7 +81,7 @@ export function creditsCard(): string {
   <h3>The dance</h3>
   <p>Studied frame by frame from the Alexandrov Ensemble's 1965 film. No footage or music from the film is in the app, and it is not connected with the ensemble. The film button plays Leonid Kharitonov's upload in YouTube's own player.</p>
   <h3>Built with</h3>
-  <p>Everything you see is drawn by the app's own code, with three.js (MIT License) and the fonts Unbounded and Manrope (SIL Open Font License).</p>
+  <p>The app's own code and 3D art, with three.js (MIT License) and the fonts Unbounded and Manrope (SIL Open Font License). The Moscow 1965 dancer's face starts from MakeHuman's public-domain (CC0) head.</p>
   <details><summary>Terms and licences</summary><p>${esc(c.terms)}</p>${LEGAL ? `<pre class="creditsDoc">${esc(LEGAL.license)}</pre><pre class="creditsDoc">${esc(LEGAL.notice)}</pre>`
     : `<p class="creditsMit">three.js: The MIT License. Copyright © 2010-2023 three.js authors.</p>${MIT.split('\n\n').map(p => `<p class="creditsMit">${esc(p)}</p>`).join('')}`}</details>
 </div>`;

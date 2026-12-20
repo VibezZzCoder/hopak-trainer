@@ -207,17 +207,19 @@ function soleShape() {
   s.bezierCurveTo(-0.045, -0.07, -0.042, -0.125, 0, -0.125);
   return s;
 }
-function numberTexture(n: number) {
+function numberTexture(n: number, rim = false) {
   const c = document.createElement('canvas'); c.width = c.height = 96;
   const g = c.getContext('2d')!;
-  g.fillStyle = '#fff'; g.beginPath(); g.arc(48, 48, 44, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#fff'; g.beginPath(); g.arc(48, 48, rim ? 42 : 44, 0, Math.PI * 2); g.fill();
+  if (rim) { g.strokeStyle = '#1b1b1b'; g.lineWidth = 6; g.stroke(); }
   g.fillStyle = '#000'; g.font = `700 ${n > 9 ? 50 : 60}px system-ui, sans-serif`; g.textAlign = 'center'; g.textBaseline = 'middle';
   g.fillText(String(n), 48, 52);
   const tex = new T.CanvasTexture(c); tex.colorSpace = T.SRGBColorSpace;
   return tex;
 }
 
-interface Mark { fill: T.Mesh; tag: T.Sprite; fm: T.MeshBasicMaterial; tm: T.SpriteMaterial }
+interface Mark { fill: T.Mesh; edge: T.Mesh; tag: T.Sprite; fm: T.MeshBasicMaterial; em: T.MeshBasicMaterial; tm: T.SpriteMaterial }
+const EDGE_COLOR = 0x161616;
 
 export class Footprints {
   private scene = new T.Scene();
@@ -225,6 +227,9 @@ export class Footprints {
   private ahead: { line: T.Mesh; mat: T.MeshBasicMaterial }[] = [];
   private tex = new Map<number, T.Texture>();
   private order: Print[] = [];
+  /** Bolder prints for a busy floor (the HD look's granite): a little larger, each with a dark edge, and larger
+   *  number discs with a dark rim, standing higher, clear of the boots. */
+  bold = false;
 
   constructor() {
     const shape = soleShape(), geo = new T.ShapeGeometry(shape, 10);
@@ -233,12 +238,14 @@ export class Footprints {
     for (let i = 0; i < SHOWN; i++) {
       const fm = new T.MeshBasicMaterial({ transparent: true, depthWrite: false, depthTest: false });
       const fill = new T.Mesh(geo, fm);
+      const em = new T.MeshBasicMaterial({ color: EDGE_COLOR, transparent: true, depthWrite: false, depthTest: false });
+      const edge = new T.Mesh(geo, em);
       const tm = new T.SpriteMaterial({ transparent: true, depthWrite: false, depthTest: false });
       const tag = new T.Sprite(tm);
       tag.scale.setScalar(0.15);
-      fill.visible = tag.visible = false;
-      this.scene.add(fill, tag);
-      this.marks.push({ fill, tag, fm, tm });
+      fill.visible = tag.visible = edge.visible = false;
+      this.scene.add(edge, fill, tag);
+      this.marks.push({ fill, edge, tag, fm, em, tm });
     }
     // The step still to come is the same sole, hollow.
     const rim = soleShape();
@@ -267,15 +274,24 @@ export class Footprints {
       }
     }
     const first = Math.max(0, order.length - SHOWN);
+    const bold = this.bold, size = bold ? 1.3 : 1;
     for (let k = 0; k < SHOWN; k++) {
       const M = this.marks[k], p = order[first + k];
       M.fill.visible = M.tag.visible = !!p;
+      M.edge.visible = !!p && bold;
       if (!p) continue;
       const rank = order.length - 1 - (first + k), standing = t <= p.tEnd + 0.05;
       const arrive = Math.min(1, Math.max(0, (t - p.t) / 0.12)), pop = 1 + 0.3 * (1 - arrive) * (p.num ? 1 : 0);
-      const fade = (standing ? 0.92 : 0.68) * Math.pow(0.9, rank) * (p.num ? arrive : 1);
-      M.fill.position.set(p.x, 0.006, p.z); M.fill.rotation.y = p.ang; M.fill.scale.setScalar(pop);
+      const fade = (bold ? (standing ? 0.95 : 0.8) * Math.pow(0.92, rank) : (standing ? 0.92 : 0.68) * Math.pow(0.9, rank)) * (p.num ? arrive : 1);
+      M.fill.position.set(p.x, 0.006, p.z); M.fill.rotation.y = p.ang; M.fill.scale.setScalar(pop * size);
       M.fm.color.setHex(colors[p.side]); M.fm.opacity = fade;
+      // bold: each print over its own edge, the newer over the older, the numbers over all
+      M.edge.renderOrder = bold ? 2 * k : 0; M.fill.renderOrder = bold ? 2 * k + 1 : 0; M.tag.renderOrder = bold ? 100 : 0;
+      if (bold) {
+        M.edge.position.set(p.x, 0.0055, p.z); M.edge.rotation.y = p.ang;
+        M.edge.scale.set(pop * size * 1.2, 1, pop * size * 1.1);
+        M.em.opacity = Math.min(1, fade * 1.05);
+      }
       // A number is shown only where no newer landing sits on top of it, so jumps on the spot do not pile numbers up.
       let tagged = p.num > 0;
       for (let j = first + k + 1; tagged && j < order.length; j++) {
@@ -284,11 +300,13 @@ export class Footprints {
       }
       M.tag.visible = tagged;
       if (tagged) {
-        let tex = this.tex.get(p.num);
-        if (!tex) { tex = numberTexture(p.num); this.tex.set(p.num, tex); }
+        const key = bold ? -p.num : p.num;
+        let tex = this.tex.get(key);
+        if (!tex) { tex = numberTexture(p.num, bold); this.tex.set(key, tex); }
         if (M.tm.map !== tex) { M.tm.map = tex; M.tm.needsUpdate = true; }
         M.tm.opacity = Math.min(1, fade * 1.5);
-        M.tag.position.set(p.x, 0.1, p.z);
+        M.tag.scale.setScalar(bold ? 0.2 : 0.15);
+        M.tag.position.set(p.x, bold ? 0.17 : 0.1, p.z);
       }
     }
     for (let s = 0; s < 2; s++) {

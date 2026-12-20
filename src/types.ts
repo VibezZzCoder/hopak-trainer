@@ -61,4 +61,10 @@ export interface Pose {
   hipAxis: Vector3; shAxis: Vector3;
   side: [SideJoints, SideJoints];          // [dancer's right, dancer's left]
   camPos: Vector3; camTilt: number; camPan: number; camZoom: number;
+  /** HD look only: how each limb bent over a moment around this pose (src/hd/rig.ts bendWindow). */
+  bend?: Vector3[];
+  /** HD look only: how far the legs part so the boots never pass through each other (src/hd/rig.ts partTurn, read over a moment in src/main.ts partAt). */
+  part?: number;
+  /** HD look only: how far the forearms are stacked apart so they never pass through each other (src/hd/rig.ts armsApart, read over a moment in src/main.ts armsAt). */
+  arms?: number;
 }
