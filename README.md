@@ -2,7 +2,7 @@
 
 **Learn the hopak, move by move, with a 3D dancer.**
 
-<p align="center"><img src="docs/squat-kicks.gif" width="880" alt="Hopak Trainer showing squat kicks with a deep straddle: the 3D dancer kicks from a low squat on a granite terrace above the Moscow river, with fading afterimages and numbered footprints, beside the app's playback controls."></p>
+<p align="center"><img src="docs/squat-kicks.gif" width="880" alt="Hopak Trainer showing squat kicks with a long lunge: the 3D dancer kicks from a low squat on a granite terrace above the Moscow river, with fading afterimages and numbered footprints, beside the app's playback controls."></p>
 
 ▶ **Open the app: <https://vibezzzcoder.github.io/hopak-trainer/>**. It runs in the browser on phones,
 tablets and computers, in portrait or landscape, by touch or mouse. Nothing to install,
