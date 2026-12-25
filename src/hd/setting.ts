@@ -224,16 +224,16 @@ export class HDSetting {
         varying vec3 vDir;
         void main() {
           vDir = position;
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          gl_Position = (projectionMatrix * modelViewMatrix * vec4(position, 1.0)).xyww;      // behind everything
         }`,
       fragmentShader: /* glsl */`
         ${PANO}
         varying vec3 vDir;
         void main() { gl_FragColor = panoAt(panoWay(normalize(vDir), cameraPosition)); }`,
-      depthTest: false, depthWrite: false, side: T.BackSide,
+      depthWrite: false, side: T.BackSide,
     });
     this.sky = new T.Mesh(new T.SphereGeometry(60, 16, 8), m);
-    this.sky.renderOrder = -10;
+    this.sky.renderOrder = 10;       // after the solid things, so it is worked out only where it shows
     this.sky.frustumCulled = false;
     this.root.add(this.sky);
   }
@@ -581,6 +581,10 @@ export class HDSetting {
       const lite = hill.get(name.replace(/^hill-(bark|leaf)-/, 'hill-$1F-'));
       if (lite && lite !== full) this.trees.push({ near: full.mesh, far: lite.mesh, at: Float32Array.from(full.at) });
     }
+    // Nothing here moves but the sky (update) and what the shaders sway: three need not work the rest out each frame.
+    this.root.updateMatrixWorld(true);
+    this.root.traverse(o => { o.matrixAutoUpdate = o.matrixWorldAutoUpdate = false; });
+    this.sky.matrixAutoUpdate = true;
   }
 
   private occluders: { mesh: T.Mesh; box: T.Box3 }[] = [];
@@ -598,6 +602,7 @@ export class HDSetting {
    *  behind whatever solid prop stands between him (around `at`) and the camera. */
   update(cam: T.Camera, time: number, at?: T.Vector3) {
     this.sky.position.copy(cam.position);
+    this.sky.updateMatrixWorld();
     this.flagTime.value = time;
     for (const l of this.lods) {
       const d = l.at.distanceTo(cam.position), k = d > FAR_BALUSTER[1] ? 2 : d > FAR_BALUSTER[0] ? 1 : 0;
@@ -631,17 +636,20 @@ export class HDSetting {
       const a = t.at, na = t.near.instanceMatrix.array as Float32Array, fa = t.far.instanceMatrix.array as Float32Array;
       const bounds = t.near.geometry.boundingSphere!;
       ball.radius = bounds.radius + Math.hypot(bounds.center.x, bounds.center.z);
-      let n = 0, f = 0;
+      let n = 0, f = 0, newN = false, newF = false;
       for (let i = 0; i < a.length; i += 3) {
         ball.center.set(a[i], a[i + 1] + bounds.center.y, a[i + 2]);
         if (!view.intersectsSphere(ball)) continue;
         const dx = a[i] - c.x, dy = a[i + 1] - c.y, dz = a[i + 2] - c.z;
         const near = dx * dx + dy * dy + dz * dz < r2, m = near ? na : fa, j = 16 * (near ? n++ : f++);
+        if (m[j + 12] === a[i] && m[j + 13] === a[i + 1] && m[j + 14] === a[i + 2]) continue;
         m[j + 12] = a[i]; m[j + 13] = a[i + 1]; m[j + 14] = a[i + 2];
+        if (near) newN = true; else newF = true;
       }
       t.near.count = n; t.far.count = f;
       t.near.visible = n > 0; t.far.visible = f > 0;
-      t.near.instanceMatrix.needsUpdate = t.far.instanceMatrix.needsUpdate = true;
+      if (newN) t.near.instanceMatrix.needsUpdate = true;      // sent to the graphics chip only when a tree changed hands
+      if (newF) t.far.instanceMatrix.needsUpdate = true;
     }
     for (const o of this.occluders) {
       let on = false;

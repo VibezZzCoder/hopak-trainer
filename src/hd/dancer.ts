@@ -39,6 +39,7 @@ const GZ = new T.Vector3(0, 0, 1), GQ = new T.Quaternion(), GS = new T.Vector3(1
 // Let the penumbra show along both sides of the ball, still fading as the sole lifts.
 // (batch 29, round 19) Keep a short, dark core under the flat ball of the boot.
 const SHADE = { alpha: 0.9, w: 0.2, len: [0.17, 0.4], y: 0.003, h: [0.07, 0.004] };
+const FD = new T.Vector3();
 const SC = { x: 0, z: 0, dx: 0, dz: 1, len: 0, h: 0 }, SY = new T.Vector3(0, 1, 0);
 const SQX = new T.Quaternion().setFromAxisAngle(new T.Vector3(1, 0, 0), -Math.PI / 2);
 
@@ -128,6 +129,13 @@ const WOOL_EDGE = [0.4, 0.06, 0.42];
 /** With the legs picked in the highlight, each trouser leg's colour: its side's (how far toward it). */
 const LEG_TINT = { L: '#A8142C', R: '#1E9446', k: 0.85 };
 const CREASE = { bend: [55 * Math.PI / 180, 95 * Math.PI / 180], f: [0.4, 0.8], wool: 0.1, stripe: 0.6, thighs: [8, 20, 14, 26] };
+/** Loose cloth trails the limb inside it: the sharovary above and over the knee, and the sleeves, swing back from the way
+ *  the limb moves (by `lag` seconds of its speed, eased off toward `max` metres) and hang a little where the limb lies
+ *  level (`sag`, metres). Only across the limb, never along it. The side it is pressed against moves `press` of that.
+ *  legs and arms: how loose the cloth is along the limb as built, by height (legs) and by distance from the middle
+ *  (arms): none before the first number, all of it from the second to the third, none again from the fourth, where the
+ *  boot's top and the cuff hold it. */
+const FLOW = { lag: 0.022, max: 0.045, sag: 0.01, press: 0.4, legs: [0.93, 0.66, 0.5, 0.425], arms: [0.26, 0.42, 0.485, 0.525], arm: 0.7 };
 const KIND: Record<string, string> = { skin: 'skin', linen: 'linen', wool: 'wool', sash: 'sash', leatherL: 'leather', leatherR: 'leather',
   sole: 'sole', hair: 'hair', eye: 'white', iris: 'eye', pupil: 'eye' };
 
@@ -199,6 +207,24 @@ const SPIN_SKIN = `#ifdef USE_SKINNING
 	skinned += boneMatW * spinPos( skinIndex.w, skinVertex ) * skinWeight.w;
 	transformed = ( bindMatrixInverse * skinned ).xyz;
 #endif`;
+/** The loose cloth's swing (FLOW), added to the skinned point: uFlow holds how far it hangs back at each limb's two
+ *  places (right thigh and knee, left thigh and knee, then right elbow and forearm, left elbow and forearm). */
+const FLOW_VERT = (legs: boolean) => {
+  const f = (v: number) => v.toFixed(6), [a, b, c, d] = legs ? FLOW.legs : FLOW.arms;
+  return `
+#ifdef USE_SKINNING
+{
+	float along = ${legs ? '-position.y' : 'abs( position.x )'};
+	float loose = smoothstep( ${f(legs ? -a : a)}, ${f(legs ? -b : b)}, along ) * ( 1.0 - smoothstep( ${f(legs ? -c : c)}, ${f(legs ? -d : d)}, along ) );
+	if ( loose > 0.0 ) {
+		int at = ${legs ? 0 : 4} + ( position.x > 0.0 ? 2 : 0 );
+		vec3 hang = mix( uFlow[ at ], uFlow[ at + 1 ], smoothstep( ${f(legs ? -b : a)}, ${f(legs ? -c : c)}, along ) );
+		float far = length( hang );
+		if ( far > 1e-5 ) transformed += hang * loose * mix( ${f(FLOW.press)}, 1.0, smoothstep( -0.8, 0.8, dot( normalize( objectNormal ), hang ) / far ) );
+	}
+}
+#endif`;
+};
 
 export class HDDancer implements GhostSource {
   readonly root = new T.Group();
@@ -213,6 +239,8 @@ export class HDDancer implements GhostSource {
   private eyeU = { uEyeO: { value: [new T.Vector3(), new T.Vector3()] }, uHeadInv: { value: new T.Matrix3() } };
   /** Each upper arm's spin now, as far as the cloth takes it (rig.ts SPIN). */
   private spinU = { uSpin: { value: new T.Vector2() } };
+  /** How far the loose cloth hangs back now, at each limb's two places (FLOW_VERT). */
+  private flowU = { uFlow: { value: Array.from({ length: 8 }, () => new T.Vector3()) } };
   // The merged copy the afterimages bake from.
   count = 0; index = new Uint32Array(0); groups = new Float32Array(0);
   private pos = new Float32Array(0); private nor = new Float32Array(0);
@@ -519,9 +547,10 @@ if ( uHi > 0.5 && uHi < 1.5 ) diffuseColor.rgb = mix( diffuseColor.rgb, vLegSide
 }`);
       }
       // (last: the blocks above add their own lines after these two includes)
-      Object.assign(sh.uniforms, this.spinU);
-      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\n' + SPIN_GLSL)
-        .replace('#include <skinnormal_vertex>', SPIN_SKIN_N).replace('#include <skinning_vertex>', SPIN_SKIN);
+      const flows = name === 'wool' || name === 'linen';
+      Object.assign(sh.uniforms, this.spinU, flows ? this.flowU : {});
+      sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\n' + (flows ? 'uniform vec3 uFlow[ 8 ];\n' : '') + SPIN_GLSL)
+        .replace('#include <skinnormal_vertex>', SPIN_SKIN_N).replace('#include <skinning_vertex>', SPIN_SKIN + (flows ? FLOW_VERT(name === 'wool') : ''));
     };
     // (each kind its own program: the same compile hook's source for all of them would let three.js share one)
     if (this.maps) m.customProgramCacheKey = () => 'hd-' + key;
@@ -603,6 +632,7 @@ if ( uHi > 0.5 && uHi < 1.5 ) diffuseColor.rgb = mix( diffuseColor.rgb, vLegSide
     caster.bind(this.skeleton, new T.Matrix4());
     caster.frustumCulled = false;
     caster.castShadow = true;
+    caster.layers.set(1);
     this.root.add(caster);
     // The shade under each boot (see shadeFeet): a soft oval, darkest in the middle, lying on the floor.
     const blot = new Uint8Array(64 * 64 * 4);
@@ -633,6 +663,10 @@ if ( uHi > 0.5 && uHi < 1.5 ) diffuseColor.rgb = mix( diffuseColor.rgb, vLegSide
       this.root.add(g);
       this.glints.push(g);
     }
+    // The bones carry him; the root and the skinned pieces themselves never move, so three need not work them out again.
+    this.root.updateMatrixWorld(true);
+    this.root.matrixAutoUpdate = false;
+    for (const o of [...this.meshes, caster]) o.matrixAutoUpdate = o.matrixWorldAutoUpdate = false;
   }
 
   private glints: T.Mesh<T.CircleGeometry, T.MeshBasicMaterial>[] = [];
@@ -677,8 +711,28 @@ if ( uHi > 0.5 && uHi < 1.5 ) diffuseColor.rgb = mix( diffuseColor.rgb, vLegSide
     }
   }
 
-  /** Put the dancer in pose P; lag is the pose a moment before (rig.ts LAG), for the sash's swing. */
+  /** The loose cloth's swing for pose P (FLOW): at t of the way from joint a to joint b of a limb. */
+  private flow(out: T.Vector3, a: T.Vector3, b: T.Vector3, t: number, k: number, a0?: T.Vector3, b0?: T.Vector3) {
+    out.set(0, 0, 0);
+    if (a0 && b0) out.addScaledVector(a0, 1 - t).addScaledVector(b0, t).addScaledVector(a, t - 1).addScaledVector(b, -t).multiplyScalar(FLOW.lag / LAG);
+    out.y -= FLOW.sag;
+    FD.subVectors(b, a).normalize();
+    out.addScaledVector(FD, -out.dot(FD));
+    const m = out.length();
+    if (m > 1e-6) out.multiplyScalar(k * FLOW.max * Math.tanh(m / FLOW.max) / m);
+  }
+
+  /** Put the dancer in pose P; lag is the pose a moment before (rig.ts LAG), for the swing of the sash and the loose cloth. */
   apply(P: Pose, lag?: Pose) {
+    const fl = this.flowU.uFlow.value;
+    for (let i = 0; i < 2; i++) {
+      const s = P.side[i], b = lag?.side[i];
+      this.flow(fl[2 * i], s.hip, s.kn, 0.65, 1, b?.hip, b?.kn);
+      this.flow(fl[2 * i + 1], s.kn, s.an, 0.12, 1, b?.kn, b?.an);
+      this.flow(fl[2 * i + 4], s.sh, s.el, 0.9, FLOW.arm, b?.sh, b?.el);
+      this.flow(fl[2 * i + 5], s.el, s.ha, 0.45, FLOW.arm, b?.el, b?.ha);
+    }
+    this.rig.thighHang.copy(fl[2]);
     this.rig.update(P, lag);
     const m = this.rig.mats;
     for (let i = 0; i < this.bones.length; i++) this.bones[i].matrixWorld.fromArray(m, i * 16);

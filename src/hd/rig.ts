@@ -6,16 +6,16 @@
 import * as T from 'three';
 import type { Pose } from '../types';
 import RIG from './rig.json';
+import { trunk } from './roll';
 
 // The HD dancer's skeleton, driven straight from the move data.
 // Every bone starts and ends on a joint the pose already places (hd/blender/rig.py builds the body on the same
 // joints), so nothing is retargeted: each bone only needs its turn. The trunk takes its turn from the body axes
 // (spine, hips, shoulders, head). An arm or leg bone swings the shortest way from where its parent carries it to
 // where the data points it, then twists about itself until its elbow or knee bends the way the data bends it. A
-// limb held nearly straight shows no bend to follow, so its twist eases in only as the bend grows. In the HD look the
-// bend it follows is also read over the moments around the pose (bendWindow), so an arm that flicks straight for an
-// instant keeps its turn instead of rolling away and back. Helper bones sit on each joint and take half of its turn,
-// so a bent knee keeps its volume.
+// limb held nearly straight shows no bend to follow, so its twist, and each foot's, comes from the whole move read at
+// once (roll.ts): an arm that flicks straight for an instant keeps its turn instead of rolling away and back. Helper
+// bones sit on each joint and take half of its turn, so a bent knee keeps its volume.
 // The sash's two ends hang from the knot behind the left hip: straight down, unless that would take them into the
 // body, when they slide out over it as cloth would (the mannequin's own rule); the lower half of each hangs a
 // little straighter. The irises turn in their eyes against the head's tip up or down (part of it, and only so far
@@ -55,7 +55,7 @@ const idx = (name: string) => { const i = BONES.indexOf(name); if (i < 0) throw 
 const smooth = (a: number, b: number, x: number) => { const u = Math.min(1, Math.max(0, (x - a) / (b - a))); return u * u * (3 - 2 * u); };
 
 // Scratch values, so the rig makes no garbage while it runs.
-const X = new T.Vector3(), Y = new T.Vector3(), Z = new T.Vector3(), A = new T.Vector3(), B = new T.Vector3();
+const X = new T.Vector3(), Y = new T.Vector3(), Z = new T.Vector3(), A = new T.Vector3(), B = new T.Vector3(), C = new T.Vector3();
 const U = new T.Vector3(), L = new T.Vector3(), E = new T.Vector3(), H = new T.Vector3(), XS = new T.Vector3();
 const M3 = new T.Matrix4(), QS = new T.Quaternion(), QT = new T.Quaternion();
 const DOWN = new T.Vector3(0, -1, 0), G = new T.Vector3(), NM = new T.Vector3(), AC = new T.Vector3(), Q0 = new T.Quaternion();
@@ -66,9 +66,22 @@ const NAT = new T.Vector3(), SH = new T.Vector3(), FT = new T.Vector3(), AX = ne
 const QE = new T.Quaternion(), QB = new T.Quaternion(), KH = new T.Vector3(), QW = new T.Quaternion();
 const QF = new T.Quaternion(), HX = new T.Vector3(), HZ = new T.Vector3(), QL = new T.Quaternion(), VEL = new T.Vector3();
 const TU = new T.Vector3(), UF = new T.Vector3(), CR = new T.Vector3();
-/** How far the head may bow from the spine's line (radians): the bow eases off from the first and never passes the
+/** How far the neck may bow from the spine's line (radians): the bow eases off from the first and never passes the
  *  second. */
-const HEAD_BOW = [T.MathUtils.degToRad(28), T.MathUtils.degToRad(36)];
+const NECK_BOW = [36, 48].map(T.MathUtils.degToRad);
+/** How far the skull may turn from the spine's line, the same way: nodding (the chin meets the stand-up collar, later
+ *  the further the neck has bowed: NOD_NECK of its bow), tipping to a side, and looking up over a bent back. */
+const NOD = [24, 32].map(T.MathUtils.degToRad), NOD_NECK = 0.35, TIP = [30, 42].map(T.MathUtils.degToRad), UPWARD = [50, 66].map(T.MathUtils.degToRad);
+/** Sets QF to the turn that brings direction d back within a limit from the spine's line; false when it is there. */
+function over(sd: T.Vector3, d: T.Vector3, a0: number, a1: number) {
+  const a = Math.acos(Math.max(-1, Math.min(1, d.dot(sd))));
+  if (a <= a0) return false;
+  AX.crossVectors(sd, d);
+  const s = AX.length();
+  if (s < 1e-6) return false;
+  QF.setFromAxisAngle(AX.divideScalar(s), a0 + (a1 - a0) * Math.tanh((a - a0) / (a1 - a0)) - a);
+  return true;
+}
 /** The head's keep-out shape, an egg round the skull, the face and the jaw: its middle (up the head and forward
  *  from the head joint) and its half sizes across, up and front to back (m), with a centimetre to spare. */
 // (batch 17: all the head's heights 8 mm lower, as the head is now built on its joint: hd/blender/rig.py HEAD_DROP)
@@ -104,6 +117,14 @@ const FACE_HAND = { top: -0.088, len: 0.176, near: [0.02, 0.07, 0.18, 0.24], bel
  *  head joint) are found, and if most of them are above the eyes (their middle rise[0] to rise[1] up from the head
  *  joint) the hand is lifted until none is below brow: it shades the eyes from the brow instead of covering them. */
 const BROW_HAND = { brow: 0.03, face: 0.06, front: 0.04, rise: [0.01, 0.03] };
+/** How fast (m/s, about the head) a hand at the brow may go and still be held there: whole up to the first, none past
+ *  the second. */
+const HELD = [0.7, 1.8];
+/** 0 for a hand held where it is about the head, 1 for one that only sweeps past, by its way from pose B to P, dt
+ *  seconds later: lifted off the eyes as it crossed them, it jumped 10 cm up and down again within two pictures. */
+export function handSweeps(P: Pose, B: Pose, side: 0 | 1, dt: number) {
+  return smooth(HELD[0], HELD[1], VEL.subVectors(P.side[side].ha, P.head).sub(B.side[side].ha).add(B.head).length() / dt);
+}
 /** The hips' keep-out egg for the hands (inside the sash and the full seat of the sharovary): its middle below and
  *  behind the pelvis joint, and its half sizes across, along the spine and front to back (m). */
 const HIP_EGG = { down: 0.05, back: 0.022, rx: 0.165, ry: 0.11, rz: 0.125 };
@@ -265,9 +286,13 @@ export function armsApart(P: Pose) {
   return fold * (up <= down + ARMS.bias ? up : -down);
 }
 /** The sash's ends: the moment back (s) the hips' speed is read over (LAG, the same in src/main.ts), how far an
- *  end leans against its knot's speed (k for the upper half, k2 more for the lower), and the speed counted at most. */
+ *  end leans against its knot's speed (k for the upper half, k2 more for the lower), the speed counted at most, and
+ *  how far a fall lifts it (a share of its own weight, so dropping into a squat never throws it up over the hips). */
 export const LAG = 0.05;
-const SWING = { k: 0.28, k2: 0.12, max: 4 };
+const SWING = { k: 0.28, k2: 0.12, max: 4, lift: 0.5 };
+/** The left trouser leg, for the sash's ends: how far its cloth stands off the thigh's line at the hip and at the
+ *  knee, metres, and how much an end inside it leans toward the knot's side on its way out. */
+const THIGH_OUT = { r: [0.145, 0.105], lean: 0.6 };
 /** How far the eyes turn against the head's tip (a share of it), and at most how far up and down, in radians; and
  *  toward a point in front of him (gazeAt, the camera): at most side across, and only while it lies within look[1]
  *  of straight ahead, fading out by look[0] (cosines). */
@@ -284,6 +309,8 @@ const SWING = { k: 0.28, k2: 0.12, max: 4 };
 const GAZE = { restUp: 0.036, share: 0.7, up: 0.03, down: 0.055, side: 0.24, look: [Math.cos(1.25), Math.cos(0.8)], near: 2.5 };
 const GH = new T.Vector3(), GW = new T.Vector3();
 
+/** Below this slope of the body (sine) an end lying on it slides off sideways too, the more the more level it is. */
+const LEVEL = 0.4, HS = new T.Vector3(), HG = new T.Vector3();
 /** The way a hanging end points: down, unless that runs into the body (nm, outward at the knot), when it lies along
  *  the body the way down slopes there and a little out from it, as cloth slides off a bent back instead of standing
  *  up from it; on a level back it slides off sideways (side). */
@@ -293,10 +320,21 @@ function hang(out: T.Vector3, from: T.Vector3, nm: T.Vector3, side: T.Vector3 = 
   if (into < 0.12) {
     out.addScaledVector(nm, -into);
     const l = out.length();
-    if (l < 0.05) out.copy(side).addScaledVector(nm, -side.dot(nm)).multiplyScalar(0.05 - l).addScaledVector(out, 1);
+    if (l < LEVEL) { HS.copy(side).addScaledVector(nm, -side.dot(nm)); out.addScaledVector(HS, LEVEL - l); }
     out.normalize().addScaledVector(nm, 0.12);
   }
   return out.normalize();
+}
+
+/** The knot's speed as the ends feel it (SWING): no more than its most, and a fall eased off. */
+export function ease(v: T.Vector3) {
+  const sp = v.length();
+  if (sp > SWING.max) v.multiplyScalar(SWING.max / sp);
+  if (v.y < 0) v.y = -SWING.lift / SWING.k * Math.tanh(-v.y * SWING.k / SWING.lift);
+}
+/** The way an end hangs from a knot that moves at speed v (eased), nm and side as in hang. */
+export function trail(out: T.Vector3, v: T.Vector3, nm: T.Vector3, side: T.Vector3) {
+  return hang(out, HG.copy(DOWN).addScaledVector(v, -SWING.k).normalize(), nm, side);
 }
 
 /** The turn of a frame whose Y axis is y and whose X axis is as near xref as it can be (Z = X × Y). */
@@ -309,39 +347,16 @@ function frame(out: T.Quaternion, y: T.Vector3, xref: T.Vector3) {
   return out.setFromRotationMatrix(M3.makeBasis(X, Y, Z));
 }
 
-/** How much each of thirteen poses 0.05 s apart counts toward a limb's bend (bendWindow), the middle one being the
- *  pose drawn: less and less the further off in time (halving about every 0.07 s). */
-const BEND_TAU = 0.1;
-const BEND_W = Array.from({ length: 13 }, (_, k) => Math.exp(-Math.abs(k - 6) * 0.05 / BEND_TAU));
-const BEND_SUM = BEND_W.reduce((a, b) => a + b, 0);
-const BU = new T.Vector3(), BL = new T.Vector3(), BH = new T.Vector3(), BX = new T.Vector3(), BY = new T.Vector3(), BZ = new T.Vector3();
-/** The trunk's frame at P (across, up the spine, forward): the chest's for an arm, the hips' for a leg. */
-function trunk(P: Pose, arm: boolean) {
-  BY.copy(P.sd).normalize();
-  BX.copy(arm ? P.shAxis : P.hipAxis).addScaledVector(BY, -(arm ? P.shAxis : P.hipAxis).dot(BY));
-  if (BX.lengthSq() < 1e-10) BX.set(1, 0, 0);
-  BX.normalize();
-  BZ.crossVectors(BX, BY);
+const BX = new T.Vector3(), BY = new T.Vector3(), BZ = new T.Vector3();
+
+/** How a limb hangs as built: the way its upper bone points, and its hinge (upper bone x lower bone, bent a natural way:
+ *  the forearm folds forward, the shin folds back). */
+function builtLimb(arm: boolean, s: string) {
+  const u = new T.Vector3().subVectors(at((arm ? 'el' : 'kn') + s), at((arm ? 'sh' : 'hip') + s)).normalize();
+  return { u, h: new T.Vector3().crossVectors(u, new T.Vector3(0, 0, arm ? 1 : -1)).normalize() };
 }
-/** How each limb (right arm, left arm, right leg, left leg) bends over thirteen poses 0.05 s apart, the pose drawn in
- *  the middle: the weighted sum of upper bone x lower bone, a vector across the bend as long as the bend's sine, each in
- *  the trunk's frame of its own moment so a spin does not smear it. A limb that straightens for an instant still
- *  shows the bend it had around it, so its twist (limb()) holds instead of rolling away and back. */
-export function bendWindow(poses: Pose[], out: T.Vector3[] = [0, 1, 2, 3].map(() => new T.Vector3())) {
-  for (const o of out) o.set(0, 0, 0);
-  poses.forEach((P, i) => {
-    const w = BEND_W[i];
-    for (let k = 0; k < 4; k++) {
-      const arm = k < 2, J = P.side[k & 1];
-      BU.subVectors(arm ? J.el : J.kn, arm ? J.sh : J.hip).normalize();
-      BL.subVectors(arm ? J.ha : J.an, arm ? J.el : J.kn).normalize();
-      BH.crossVectors(BU, BL);
-      trunk(P, arm);
-      out[k].x += w * BH.dot(BX); out[k].y += w * BH.dot(BY); out[k].z += w * BH.dot(BZ);
-    }
-  });
-  return out;
-}
+/** The same for his right arm, left arm, right leg and left leg (roll.ts). */
+export const BUILT = [builtLimb(true, 'R'), builtLimb(true, 'L'), builtLimb(false, 'R'), builtLimb(false, 'L')];
 
 interface Chain {
   /** Bones: the upper, lower and end bone of the limb, and its three helpers. */
@@ -359,17 +374,18 @@ interface Chain {
 /** Pose P lifted dy (m) into out (made when null): its points moved up, its directions as they are. */
 function raised(out: Pose | null, P: Pose, dy: number): Pose {
   const v = () => new T.Vector3();
-  const o: Pose = out ?? { pel: v(), sd: v(), chest: v(), neck: v(), head: v(), headDir: v(), face: v(), hipAxis: v(), shAxis: v(),
+  const o: Pose = out ?? { pel: v(), sd: v(), chest: v(), neck: v(), head: v(), headDir: v(), headUp: v(), face: v(), hipAxis: v(), shAxis: v(),
     side: [0, 1].map(() => ({ sh: v(), el: v(), ha: v(), tip: v(), hip: v(), kn: v(), an: v(), to: v() })) as Pose['side'],
     camPos: v(), camTilt: 0, camPan: 0, camZoom: 1 };
   for (const k of ['pel', 'chest', 'neck', 'head'] as const) { o[k].copy(P[k]); o[k].y += dy; }
-  for (const k of ['sd', 'headDir', 'face', 'hipAxis', 'shAxis'] as const) o[k].copy(P[k]);
+  for (const k of ['sd', 'headDir', 'headUp', 'face', 'hipAxis', 'shAxis'] as const) o[k].copy(P[k]);
   for (let s = 0; s < 2; s++) for (const k of ['sh', 'el', 'ha', 'tip', 'hip', 'kn', 'an', 'to'] as const) {
     o.side[s][k].copy(P.side[s][k]); o.side[s][k].y += dy;
   }
-  o.bend = P.bend;
+  o.rolls = P.rolls;
   o.part = P.part;
   o.arms = P.arms;
+  o.sweep = P.sweep;
   return o;
 }
 
@@ -388,7 +404,7 @@ export class HDRig {
   private squeezeAxis: T.Vector3[] = [];
   private core = { pelvis: idx('pelvis'), spine: idx('spine'), chest: idx('chest'), neck: idx('neck'), head: idx('head') };
   private ends = Object.entries(TS.ends).map(([k, e]) => ({ b1: idx('tail' + k + '1'), b2: idx('tail' + k + '2'), top: new T.Vector3().fromArray(e.top),
-    len1: e.len1, at: new T.Vector3(), d1: new T.Vector3(), d2: new T.Vector3() }));
+    len1: e.len1, len2: e.len - e.len1 + 0.04, at: new T.Vector3(), d1: new T.Vector3(), d2: new T.Vector3() }));
   private eyes = ['eyeR', 'eyeL'].map(k => ({ b: idx(k), c0: new T.Vector3().fromArray(EYES[k]) }));
   private eyeBones = this.eyes.map(e => e.b);
   /** The point under the chin the head grows from, in the bind pose. */
@@ -415,11 +431,9 @@ export class HDRig {
       for (const arm of [true, false]) {
         const j: [string, string, string, string] = arm ? ['sh', 'el', 'ha', 'tip'] : ['hip', 'kn', 'an', 'to'];
         const p = j.map(k => at(k + s));
-        const u0 = new T.Vector3().subVectors(p[1], p[0]).normalize();
+        const { u: u0, h: h0 } = builtLimb(arm, s);
         const l0 = new T.Vector3().subVectors(p[2], p[1]).normalize();
         const e0 = new T.Vector3().subVectors(p[3], p[2]).normalize();
-        // A natural bend: the forearm folds forward, the shin folds back.
-        const h0 = new T.Vector3().crossVectors(u0, new T.Vector3(0, 0, arm ? 1 : -1)).normalize();
         const names = arm ? ['upperarm', 'forearm', 'hand', 'shoulderX', 'elbowX', 'wristX'] : ['thigh', 'shin', 'foot', 'hipX', 'kneeX', 'ankleX'];
         const b = names.map(n => idx(n + s));
         const ch: Chain = { up: b[0], lo: b[1], end: b[2], hj: [b[3], b[4], b[5]], j, par: arm ? c.chest : c.pelvis, side,
@@ -460,9 +474,9 @@ export class HDRig {
     frame(q[c.spine], P.sd, A.addVectors(P.hipAxis, P.shAxis)); o[c.spine].copy(P.pel);
     frame(q[c.chest], P.sd, P.shAxis); o[c.chest].copy(P.chest);
     this.headPose(P);
-    B.crossVectors(this.hDir, this.hFace).normalize();             // the line through the ears, toward the left
+    B.crossVectors(this.hUp, this.hFace).normalize();              // the line through the ears, toward the left
     frame(q[c.neck], this.hDir, A.copy(P.shAxis).add(B)); o[c.neck].copy(P.neck);
-    frame(q[c.head], this.hDir, B); o[c.head].copy(this.hPos);
+    frame(q[c.head], this.hUp, B); o[c.head].copy(this.hPos);
     this.gaze();
     this.legsApart(P);
     for (const ch of this.chains) this.limb(ch, P);
@@ -506,21 +520,18 @@ export class HDRig {
   }
 
   private jp = [new T.Vector3(), new T.Vector3(), new T.Vector3(), new T.Vector3()];
-  private hDir = new T.Vector3(); private hFace = new T.Vector3(); private hPos = new T.Vector3();
+  private hDir = new T.Vector3(); private hUp = new T.Vector3(); private hFace = new T.Vector3(); private hPos = new T.Vector3();
 
-  /** The head as the pose has it, bowed no further than a neck can go over a stand-up collar: past HEAD_BOW[0] from
-   *  the spine's line the bow eases off toward HEAD_BOW[1] (the traced bow, carried by the neck's one joint, put the
-   *  chin into the collar). The head turns back about the neck's foot, its face with it. */
+  /** The head as the pose has it, as far as a neck in a stand-up collar goes (NECK_BOW, NOD, TIP, UPWARD). Neck and
+   *  skull are apart, as in a man: a neck that reaches forward carries a level skull with it, and one that is held
+   *  back leaves the face looking where it did. */
   private headPose(P: Pose) {
-    this.hDir.copy(P.headDir); this.hFace.copy(P.face); this.hPos.copy(P.head);
-    const a = Math.acos(Math.max(-1, Math.min(1, P.headDir.dot(P.sd)))), [a0, a1] = HEAD_BOW;
-    if (a <= a0) return;
-    AX.crossVectors(P.sd, P.headDir);
-    const s = AX.length();
-    if (s < 1e-6) return;
-    QF.setFromAxisAngle(AX.divideScalar(s), a0 + (a1 - a0) * Math.tanh((a - a0) / (a1 - a0)) - a);
-    this.hDir.applyQuaternion(QF); this.hFace.applyQuaternion(QF);
-    this.hPos.sub(P.neck).applyQuaternion(QF).add(P.neck);
+    this.hDir.copy(P.headDir); this.hUp.copy(P.headUp); this.hFace.copy(P.face); this.hPos.copy(P.head);
+    if (over(P.sd, this.hDir, NECK_BOW[0], NECK_BOW[1])) { this.hDir.applyQuaternion(QF); this.hPos.sub(P.neck).applyQuaternion(QF).add(P.neck); }
+    const bow = NOD_NECK * Math.acos(Math.max(-1, Math.min(1, this.hDir.dot(P.sd))));
+    const f = this.hUp.dot(AX.crossVectors(P.shAxis, P.sd).normalize()), w = f / Math.max(0.02, Math.sqrt(1 - Math.min(1, this.hUp.dot(P.sd) ** 2)));
+    const lim = (k: number) => w > 0 ? TIP[k] + (NOD[k] + bow - TIP[k]) * w : TIP[k] + (TIP[k] - UPWARD[k]) * w;
+    if (over(P.sd, this.hUp, lim(0), lim(1))) { this.hUp.applyQuaternion(QF); this.hFace.applyQuaternion(QF); }
   }
 
   /** How deep a ball (middle c, radius r) is inside an egg (middle m, axes ax, ay, az with half sizes), and the way
@@ -576,10 +587,10 @@ export class HDRig {
   private clearBody(ch: Chain, P: Pose) {
     const [, , p2, p3] = this.jp;
     // the head's frame: across (to his left), up the head, and forward where the face looks
-    FW.copy(this.hFace).addScaledVector(this.hDir, -this.hFace.dot(this.hDir)).normalize();
-    XS.crossVectors(this.hDir, FW);
-    HC.copy(this.hPos).addScaledVector(this.hDir, grown(HEAD_EGG.up, HEAD_ROOT.up)).addScaledVector(FW, grown(HEAD_EGG.fwd, HEAD_ROOT.fwd));
-    const jawC = this.jawC.copy(this.hPos).addScaledVector(this.hDir, grown(JAW_EGG.up, HEAD_ROOT.up))
+    FW.copy(this.hFace).addScaledVector(this.hUp, -this.hFace.dot(this.hUp)).normalize();
+    XS.crossVectors(this.hUp, FW);
+    HC.copy(this.hPos).addScaledVector(this.hUp, grown(HEAD_EGG.up, HEAD_ROOT.up)).addScaledVector(FW, grown(HEAD_EGG.fwd, HEAD_ROOT.fwd));
+    const jawC = this.jawC.copy(this.hPos).addScaledVector(this.hUp, grown(JAW_EGG.up, HEAD_ROOT.up))
       .addScaledVector(FW, grown(JAW_EGG.fwd, HEAD_ROOT.fwd));
     const K = HEAD_K;
     // the hips' frame: across, up the spine, forward
@@ -603,8 +614,8 @@ export class HDRig {
       };
       for (const [u, r] of HAND_BALLS) {
         const c = this.ballC.copy(p2).addScaledVector(E, u);
-        add(this.eggDepth(c, r, HC, XS, this.hDir, FW, K * HEAD_EGG.rx, K * HEAD_EGG.ry, K * HEAD_EGG.rz), D);
-        add(this.eggDepth(c, r, jawC, XS, this.hDir, FW, K * JAW_EGG.rx, K * JAW_EGG.ry, K * JAW_EGG.rz), D);
+        add(this.eggDepth(c, r, HC, XS, this.hUp, FW, K * HEAD_EGG.rx, K * HEAD_EGG.ry, K * HEAD_EGG.rz), D);
+        add(this.eggDepth(c, r, jawC, XS, this.hUp, FW, K * JAW_EGG.rx, K * JAW_EGG.ry, K * JAW_EGG.rz), D);
         add(this.eggDepth(c, r, hipC, HX, P.sd, HZ, HIP_EGG.rx, HIP_EGG.ry, HIP_EGG.rz), D);
         for (const side of P.side) {                                    // the thighs, as round bars from hip to knee
           const J = side as unknown as Record<string, T.Vector3>;
@@ -639,12 +650,12 @@ export class HDRig {
     const want = Math.min(lim, dl + (was - dl) * keep);
     if (dl > 1e-6) p2.copy(p0).addScaledVector(N, want / dl);
     p3.copy(p2).add(this.tipOff);
-    this.reach(ch);
+    this.reach(ch, smooth(0, 0.03, this.handWas.distanceTo(p2)));
   }
 
   /** The elbow for a hand that was moved: in the plane of the shoulder, the hand and where the elbow was, at the arm's
-   *  own lengths. */
-  private reach(ch: Chain) {
+   *  own lengths. `far` (0 to 1): how far the hand was moved; a hand hardly moved leaves the elbow on its own side. */
+  private reach(ch: Chain, far = 1) {
     const [p0, p1, p2, p3] = this.jp;
     const a = ch.la, b = ch.lb;
     N.subVectors(p2, p0);
@@ -660,7 +671,7 @@ export class HDRig {
     NAT.addScaledVector(N, -NAT.dot(N));
     if (NAT.lengthSq() < 0.04) NAT.set(0, -1, 0).addScaledVector(N, N.y);
     NAT.normalize();
-    const k = smooth(0.012, 0.05, off);
+    const k = 1 - (1 - smooth(0.012, 0.05, off)) * far;
     if (off > 1e-9) A.divideScalar(off); else A.copy(NAT);
     A.multiplyScalar(k).addScaledVector(NAT, 1 - k);
     if (A.lengthSq() < 1e-10) return;
@@ -691,7 +702,7 @@ export class HDRig {
   }
 
   private handOffFace(ch: Chain) {
-    const [, , p2, p3] = this.jp, F = FACE_HAND, up = this.hDir;
+    const [, , p2, p3] = this.jp, F = FACE_HAND, up = this.hUp;
     FH.copy(this.hFace).addScaledVector(up, -this.hFace.dot(up)).normalize();
     LAT.crossVectors(up, FH);                                      // across the face, toward his left
     VEL.subVectors(p2, this.hPos);
@@ -728,7 +739,7 @@ export class HDRig {
   private browLift(ch: Chain) {
     const pts = this.handPts[ch.side];
     if (!pts) return 0;
-    const B = BROW_HAND, up = this.hDir, q = this.q[ch.end], o = this.o[ch.end];
+    const B = BROW_HAND, up = this.hUp, q = this.q[ch.end], o = this.o[ch.end];
     FH.copy(this.hFace).addScaledVector(up, -this.hFace.dot(up)).normalize();
     LAT.crossVectors(up, FH);
     let lift = 0, sw = 0, sy = 0;
@@ -753,7 +764,11 @@ export class HDRig {
   private push = new T.Vector3();
   private handWas = new T.Vector3();
 
+  /** Whether the pose brings its limbs' rolls along (roll.ts), the feet's too. */
+  private rolled = false;
+
   private limb(ch: Chain, P: Pose) {
+    this.rolled = !!P.rolls;
     const J = P.side[ch.side] as unknown as Record<string, T.Vector3>;
     const [p0, p1, p2, p3] = this.jp;
     p0.copy(J[ch.j[0]]); p1.copy(J[ch.j[1]]); p2.copy(J[ch.j[2]]); p3.copy(J[ch.j[3]]);
@@ -773,9 +788,9 @@ export class HDRig {
       this.q[ch.hj[2]].slerpQuaternions(this.q[ch.lo], this.q[ch.end], 0.5);
       return;
     }
-    const lift = this.browLift(ch);
+    const lift = this.browLift(ch) * (1 - (P.sweep?.[ch.side] ?? 0));
     if (lift <= 1e-4) return;
-    p2.addScaledVector(this.hDir, lift); p3.addScaledVector(this.hDir, lift);
+    p2.addScaledVector(this.hUp, lift); p3.addScaledVector(this.hUp, lift);
     this.reach(ch);
     this.turn(ch, P);
   }
@@ -792,35 +807,26 @@ export class HDRig {
     qu.multiplyQuaternions(QS, qp);
     QW.copy(qu);
     if (ch.arm) this.spin[ch.side] = 0;
-    // Twist: turn about the bone until its bend axis lies along the bend the data shows. Where the bend is slight
-    // the bend around this moment (bendWindow) leads, so an arm that flicks straight keeps its turn.
-    H.crossVectors(U, L);
-    let s = H.length();
-    const R = P.bend?.[(ch.arm ? 0 : 2) + ch.side];
+    // Twist: turn about the bone until its hinge lies the way the whole move has it at this moment (roll.ts), or, for a
+    // pose on its own, along the bend it shows.
+    const R = P.rolls;
     if (R) {
-      // the bend as drawn, added to the bend around this moment: each counts by how clear it is, so a clear bend
-      // leads and an arm flicked straight keeps the turn its bend gave it
-      trunk(P, ch.arm);
-      H.addScaledVector(BX, R.x).addScaledVector(BY, R.y).addScaledVector(BZ, R.z);
-      H.addScaledVector(U, -H.dot(U)).divideScalar(1 + BEND_SUM);
-      s = H.length();
-    }
+      const v = R[(ch.arm ? 0 : 2) + ch.side];
+      trunk(P, ch.arm, BX, BY, BZ);
+      H.set(0, 0, 0).addScaledVector(BX, v.x).addScaledVector(BY, v.y).addScaledVector(BZ, v.z);
+    } else H.crossVectors(U, L);
+    H.addScaledVector(U, -H.dot(U));
+    const s = H.length();
     if (s > 1e-5) {
       H.divideScalar(s);
       XS.copy(ch.h0).applyQuaternion(qu);
       let phi = Math.atan2(A.crossVectors(XS, H).dot(U), XS.dot(H));
-      if (R && ch.arm) {
-        // An arm with the bend around this moment to go by: the turn eases in with the bend as a blend of the elbow's
-        // own axis and the bend's, so a bend facing the other way reads as an elbow pushed a little past straight
-        // while it is slight and as the arm turned over once it is clear, without a jump between the two.
-        const w = smooth(0.06, 0.3, s);
-        phi = Math.atan2(w * Math.sin(phi), 1 - w + w * Math.cos(phi));
-      } else {
+      if (R) phi *= smooth(0.05, 0.25, s);
+      else {
         if (Math.abs(phi) > ch.guard) {
           // A bend facing far from the joint's own way. A slight one is a joint pushed past straight (the tracing's
           // noise on a straight limb): it keeps its turn and bends back a little. A clear one is a real fold (a hand
-          // behind the waist turns the whole arm in): the limb turns all the way. Between the two the turn blends, so
-          // the limb never jumps half a turn from one frame to the next.
+          // behind the waist turns the whole arm in): the limb turns all the way.
           const back = phi - Math.sign(phi) * Math.PI;
           phi = back + (phi - back) * smooth(0.12, 0.3, s);
         }
@@ -832,6 +838,16 @@ export class HDRig {
     }
     A.copy(ch.l0).applyQuaternion(qu); QS.setFromUnitVectors(A, L); ql.multiplyQuaternions(QS, qu);
     A.copy(ch.e0).applyQuaternion(ql); QS.setFromUnitVectors(A, E); qe.multiplyQuaternions(QS, ql);
+    if (R && !ch.arm) {
+      // (a foot: its top the way the whole move has it)
+      const v = R[4 + ch.side];
+      H.set(0, 0, 0).addScaledVector(BX, v.x).addScaledVector(BY, v.y).addScaledVector(BZ, v.z);
+      H.addScaledVector(E, -H.dot(E));
+      XS.copy(UP).applyQuaternion(qe);
+      XS.addScaledVector(E, -XS.dot(E));
+      const w = smooth(0.05, 0.25, H.length());
+      if (w > 0) { QT.setFromAxisAngle(E, w * Math.atan2(A.crossVectors(XS, H).dot(E), XS.dot(H))); qe.premultiply(QT); }
+    }
     o[ch.up].copy(p0); o[ch.lo].copy(p1); o[ch.end].copy(p2);
     // Helpers: half of each joint's turn, about the joint (at the shoulder half of the swing: SPIN).
     q[ch.hj[0]].slerpQuaternions(qp, ch.arm ? QW : qu, 0.5); o[ch.hj[0]].copy(p0);
@@ -883,6 +899,15 @@ export class HDRig {
     }
   }
 
+  /** 1 for a foot with its sole towards the floor, 0 for one trailing behind on its instep, sole up: that one is left so
+   *  (laid flat, it swung right over in one picture). A is the foot's way ahead. */
+  private soleDown(ch: Chain) {
+    UF.copy(UP).addScaledVector(ch.e0, -ch.e0.y).normalize().applyQuaternion(this.q[ch.end]);
+    TU.copy(UP).addScaledVector(A, -UP.dot(A));
+    if (TU.lengthSq() < 1e-8) return 1;
+    return smooth(TOP.flip[1], TOP.flip[0], Math.acos(Math.max(-1, Math.min(1, UF.dot(TU.normalize())))));
+  }
+
   /** On the balls of the feet: the data lifts the heel and keeps the toe joint on the floor, which would stand the
    *  stiff boot on its tip. Here the foot turns a little further down about the ankle until the ball of the foot meets
    *  the floor, and the toes bend up at the ball to lie flat on it. In the air, or with the heel down, nothing changes. */
@@ -894,7 +919,8 @@ export class HDRig {
     A.copy(ch.e0).applyQuaternion(qe);                                  // the foot's way ahead
     // toes on the floor, heel well up (fading out as the toes rise over a few centimetres: over one and a half, the
     // ankle came up 5 cm in one frame as the foot left the floor)
-    const w = smooth(0.14, 0.04, this.toeY) * smooth(-0.24, -0.4, A.y);
+    let w = smooth(0.14, 0.04, this.toeY) * smooth(-0.24, -0.4, A.y);
+    if (this.rolled && w > 0) w *= this.soleDown(ch);
     // (the foot's roll below begins higher, as it comes down to land: the traced foot falls up to 9 cm in a frame)
     const wr = smooth(TOP.from[0], TOP.from[1], this.toeY) * smooth(-0.24, -0.4, A.y);
     if (wr <= 0) return;
@@ -919,7 +945,7 @@ export class HDRig {
     // landings sank.)
     UF.copy(UP).addScaledVector(ch.e0, -ch.e0.y).normalize().applyQuaternion(qe);
     TU.copy(UP).add(FH).addScaledVector(A, -(UP.dot(A) + FH.dot(A)));
-    if (TU.lengthSq() > 1e-8) {
+    if (!this.rolled && TU.lengthSq() > 1e-8) {
       TU.normalize();
       const roll = Math.atan2(CR.crossVectors(UF, TU).dot(A), UF.dot(TU)), k = wr * smooth(TOP.flip[1], TOP.flip[0], Math.abs(roll)) * smooth(TOP.steep[0], TOP.steep[1], fl);
       if (k > 0) { QT.setFromAxisAngle(A, roll * k); qe.premultiply(QT); }
@@ -1018,11 +1044,13 @@ export class HDRig {
    *  sole flat, turned only the way it points. The traced foot, a few pixels in the film, tips a few degrees either
    *  way, enough to sink the toe cap or lift the heel of the longer boot. */
   private level(ch: Chain, P: Pose) {
-    const J = P.side[ch.side], w = smooth(SOLE.flatAn[0], SOLE.flatAn[1], J.an.y - this.dy) * smooth(SOLE.flatTo[0], SOLE.flatTo[1], this.toeY);
+    const J = P.side[ch.side];
+    let w = smooth(SOLE.flatAn[0], SOLE.flatAn[1], J.an.y - this.dy) * smooth(SOLE.flatTo[0], SOLE.flatTo[1], this.toeY);
     if (w <= 0) return;
     const qe = this.q[ch.end];
     A.copy(ch.e0).applyQuaternion(qe);
     if (A.x * A.x + A.z * A.z < 1e-6) return;
+    if (this.rolled && (w *= this.soleDown(ch)) <= 0) return;
     QF.setFromAxisAngle(UP, Math.atan2(A.x, A.z));
     // no further than the ankle bends (ANKLE_MIN between the shin and the foot): a shin leaning far over a flat foot
     // keeps the heel up as ankleLimit left it
@@ -1146,6 +1174,28 @@ export class HDRig {
     }
   }
 
+  /** How far the left trouser leg's loose cloth hangs back now (dancer.ts FLOW), set before update. */
+  readonly thighHang = new T.Vector3();
+
+  /** Moves point p out of the left trouser leg, away from the thigh's line and toward the knot's side. */
+  private offThigh(p: T.Vector3, P: Pose) {
+    const L = P.side[1];
+    A.subVectors(L.kn, L.hip);
+    const len = A.length();
+    B.subVectors(p, L.hip);
+    const u = B.dot(A) / (len * len);
+    if (u > 1.15) return false;
+    B.addScaledVector(A, -Math.max(0, u));
+    const d = B.length();
+    A.divideScalar(len);
+    C.copy(NM).addScaledVector(A, -NM.dot(A)).multiplyScalar(THIGH_OUT.lean).addScaledVector(B, 1 / Math.max(d, 0.02)).normalize();
+    const r = THIGH_OUT.r[0] + (THIGH_OUT.r[1] - THIGH_OUT.r[0]) * Math.min(1, Math.max(0, u)) + Math.max(0, C.dot(this.thighHang));
+    const by = (r - d) * (1 - smooth(1, 1.15, u));
+    if (by <= 0) return false;
+    p.addScaledVector(C, by);
+    return true;
+  }
+
   private hangEnds(P: Pose, lag?: Pose) {
     const q = this.q, o = this.o, qp = q[this.core.pelvis], p0 = this.o0[this.core.pelvis];
     NM.copy(this.out0).applyQuaternion(qp);
@@ -1159,11 +1209,16 @@ export class HDRig {
       if (lag) {
         VEL.copy(e.top).sub(p0).applyQuaternion(QL).add(lag.pel);
         VEL.subVectors(e.at, VEL).divideScalar(LAG);
-        const sp = VEL.length();
-        if (sp > SWING.max) VEL.multiplyScalar(SWING.max / sp);
+        ease(VEL);
       }
-      hang(e.d1, G.copy(DOWN).addScaledVector(VEL, -SWING.k).normalize(), NM, AC);
+      trail(e.d1, VEL, NM, AC);
       hang(e.d2, G.copy(e.d1).addScaledVector(DOWN, 0.6).addScaledVector(VEL, -SWING.k2), NM, AC);
+      // An end that would hang inside the left thigh, raised or stretched out under it, lies on the cloth instead.
+      G.copy(e.at).addScaledVector(e.d1, e.len1);
+      if (this.offThigh(G, P)) e.d1.subVectors(G, e.at).normalize();
+      G.copy(e.at).addScaledVector(e.d1, e.len1);
+      VEL.copy(G).addScaledVector(e.d2, e.len2);
+      if (this.offThigh(VEL, P)) e.d2.subVectors(VEL, G).normalize();
       q[e.b1].multiplyQuaternions(frame(Q0, e.d1, AC), this.qEnd10); o[e.b1].copy(e.at);
       q[e.b2].multiplyQuaternions(frame(Q0, e.d2, AC), this.qEnd20); o[e.b2].copy(e.at).addScaledVector(e.d1, e.len1);
     }

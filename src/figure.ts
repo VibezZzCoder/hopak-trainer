@@ -7,6 +7,7 @@ import * as T from 'three';
 import type { Pose } from './types';
 import { BODY } from './moves';
 import { MATS } from './looks';
+import { ease, LAG, trail } from './hd/rig';
 
 export type Group = 'core' | 'legs' | 'arms';
 /** side: 0 for a part of the dancer's right arm or leg, 1 for the left, -1 for the middle of the body. */
@@ -86,9 +87,9 @@ export class Figure {
       const m = new T.Mesh(geo, MATS.studio.body);
       m.scale.set(sx, sy, sz);
       m.castShadow = true;
-      m.layers.enable(1);
+      m.layers.set(1);      // drawn once a frame, over his afterimages (src/main.ts)
       const w = new T.Mesh(geo, MATS.blueprint.wire);
-      w.layers.enable(1);
+      w.layers.set(1);
       w.visible = false;
       m.add(w);
       this.root.add(m);
@@ -202,7 +203,8 @@ export class Figure {
     this.P.pelvis.mesh.scale.set(folk ? 0.165 : 0.155, 0.105, folk ? 0.122 : 0.115);
   }
 
-  apply(P: Pose) {
+  /** lag: the pose a moment earlier (LAG), from which the sash's ends trail. */
+  apply(P: Pose, lag?: Pose) {
     const { P: C, S } = this;
     place(C.pelvis, P.pel, P.sd, P.hipAxis);
     h1.copy(P.hipAxis).lerp(P.shAxis, 0.5);
@@ -215,21 +217,20 @@ export class Figure {
     // The ends hang straight down, except where that would run into the body: then they slide out over the seat
     // and off the left hip, as cloth would. nm is the way out of the body at the knot.
     nm.copy(fw).multiplyScalar(-0.8).addScaledVector(P.hipAxis, 0.6).normalize();
-    d2.set(0, -1, 0);
-    const into = d2.dot(nm);
-    if (into < 0.12) d2.addScaledVector(nm, 0.12 - into);
-    d2.normalize().negate();                                      // pointing up from the tip to the knot
+    knot(d1, P); vel.set(0, 0, 0);
+    if (lag) { vel.subVectors(d1, knot(d2, lag)).divideScalar(LAG); ease(vel); }
+    trail(d2, vel, nm, h1.copy(P.hipAxis).add(fw).multiplyScalar(0.707)).negate();      // pointing up from the tip to the knot
     place(C.tailA, d1.copy(P.pel).addScaledVector(P.sd, 0.11).addScaledVector(P.hipAxis, 0.055).addScaledVector(fw, -0.128).addScaledVector(d2, -0.095), d2, fw);
     place(C.tailB, d1.copy(P.pel).addScaledVector(P.sd, 0.11).addScaledVector(P.hipAxis, 0.105).addScaledVector(fw, -0.116).addScaledVector(d2, -0.0725), d2, fw);
     place(C.neck, d1.copy(P.neck).addScaledVector(P.sd, -0.03), P.headDir, P.shAxis);
     place(C.collar, d1.copy(P.neck).addScaledVector(P.sd, -0.035), P.headDir, P.shAxis);
-    h1.crossVectors(P.headDir, P.face);            // ear-to-ear axis, so the face looks where the dancer looks
-    place(C.head, P.head, P.headDir, h1.lengthSq() > 0.01 ? h1 : P.shAxis);
-    d1.copy(P.face).addScaledVector(P.headDir, -P.face.dot(P.headDir)).normalize();
-    place(C.nose, d2.copy(P.head).addScaledVector(d1, 0.096).addScaledVector(P.headDir, -0.012), P.headDir, h1);
-    place(C.hair, d2.copy(P.head).addScaledVector(d1, -0.004).addScaledVector(P.headDir, 0.006), P.headDir, h1);
+    h1.crossVectors(P.headUp, P.face);             // ear-to-ear axis, so the face looks where the dancer looks
+    place(C.head, P.head, P.headUp, h1.lengthSq() > 0.01 ? h1 : P.shAxis);
+    d1.copy(P.face).addScaledVector(P.headUp, -P.face.dot(P.headUp)).normalize();
+    place(C.nose, d2.copy(P.head).addScaledVector(d1, 0.096).addScaledVector(P.headUp, -0.012), P.headUp, h1);
+    place(C.hair, d2.copy(P.head).addScaledVector(d1, -0.004).addScaledVector(P.headUp, 0.006), P.headUp, h1);
     // The face features ride on the head: hq turns the head's own frame (x left, y up, z forward) into the world.
-    quatFor(hq, P.headDir, h1.lengthSq() > 0.01 ? h1 : P.shAxis);
+    quatFor(hq, P.headUp, h1.lengthSq() > 0.01 ? h1 : P.shAxis);
     for (const f of this.F) {
       f.part.mesh.position.copy(f.at).applyQuaternion(hq).add(P.head);
       f.part.mesh.quaternion.copy(hq).multiply(f.rot);
@@ -270,6 +271,10 @@ export class Figure {
 const X = new T.Vector3(1, 0, 0), Z = new T.Vector3(0, 0, 1), UP = new T.Vector3(0, 1, 0);
 const bx = new T.Vector3(), by = new T.Vector3(), bz = new T.Vector3(), bm = new T.Matrix4();
 const d1 = new T.Vector3(), d2 = new T.Vector3(), h1 = new T.Vector3(), fw = new T.Vector3(), nm = new T.Vector3();
+const vel = new T.Vector3(), kf = new T.Vector3();
+/** Where the sash's knot is in pose P. */
+const knot = (out: T.Vector3, P: Pose) => out.copy(P.pel).addScaledVector(P.sd, 0.11).addScaledVector(P.hipAxis, 0.08)
+  .addScaledVector(kf.crossVectors(P.hipAxis, P.sd).normalize(), -0.12);
 const hq = new T.Quaternion(), tq = new T.Vector3();
 /** Turn a part so its length runs along ydir and its width along hint. */
 function quatFor(q: T.Quaternion, ydir: T.Vector3, hint: T.Vector3 = X) {

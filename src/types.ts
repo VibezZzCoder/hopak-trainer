@@ -58,13 +58,17 @@ export interface SideJoints { sh: Vector3; el: Vector3; ha: Vector3; tip: Vector
 /** Joint positions and body axes for one instant, ready to be put on the mannequin. */
 export interface Pose {
   pel: Vector3; sd: Vector3; chest: Vector3; neck: Vector3; head: Vector3; headDir: Vector3; face: Vector3;
+  /** Up through the skull, square to the face; headDir is the neck's own way, which reaches forward under it. */
+  headUp: Vector3;
   hipAxis: Vector3; shAxis: Vector3;
   side: [SideJoints, SideJoints];          // [dancer's right, dancer's left]
   camPos: Vector3; camTilt: number; camPan: number; camZoom: number;
-  /** HD look only: how each limb bent over a moment around this pose (src/hd/rig.ts bendWindow). */
-  bend?: Vector3[];
+  /** HD look only: how the arms, legs and feet are turned about their own lines, read from the whole move (src/hd/roll.ts, src/main.ts rollAt). */
+  rolls?: Vector3[];
   /** HD look only: how far the legs part so the boots never pass through each other (src/hd/rig.ts partTurn, read over a moment in src/main.ts partAt). */
   part?: number;
   /** HD look only: how far the forearms are stacked apart so they never pass through each other (src/hd/rig.ts armsApart, read over a moment in src/main.ts armsAt). */
   arms?: number;
+  /** HD look only: how far each hand (his right first) is only sweeping past, 0 where it is held still (src/hd/rig.ts handSweeps, read over a moment in src/main.ts sweepAt). */
+  sweep?: [number, number];
 }

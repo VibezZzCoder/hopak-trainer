@@ -281,14 +281,16 @@ class Toon {
 // the traced stretch of a partly estimated move counts as traced). Each step is a loop; the
 // medley leaves one loop and enters the next at the two moments where the poses and their motion are most alike,
 // and crossfades the two moving steps there, so no step starts or ends on a jolt.
-// Each step also says where its beats fall, for the title music: `beats` to a loop, the first at `at` seconds into
-// the loop (a landing, a kick at full stretch, the bottom of a squat), read off the traced motion. These belong to
-// the title's medley only; the move data is not touched.
-interface Seg { move: Move; loop: LoopDef; reps: number; yaw: number; enter: number; exit: number; span: number; beats: number; at: number }
-function seg(id: string, loopId: string, reps: number, yawDeg: number, beats: number, at: number): Seg | null {
+// Each step also says how many beats of the round he dances it for (`count`; with the change of step that follows it
+// this fills the tune's bars for the step, so the jumps' 6.3 make their 7 beats) and where
+// its beats fall, for the title music: `beats` to a loop, the first at `at` seconds into the loop (a landing, a kick
+// at full stretch, the bottom of a squat), read off the traced motion. These belong to the title's medley only; the
+// move data is not touched.
+interface Seg { move: Move; loop: LoopDef; count: number; yaw: number; enter: number; exit: number; span: number; beats: number; at: number }
+function seg(id: string, loopId: string, count: number, yawDeg: number, beats: number, at: number): Seg | null {
   const move = MOVES.find(m => m.id === id), loop = move?.loops.find(l => l.id === loopId);
   const traced = !!move && !!loop && (!move.estimate || (!!move.traced && loop.t0 >= move.traced.t0 && loop.t1 <= move.traced.t1));
-  return move && loop && traced ? { move, loop, reps, yaw: yawDeg * Math.PI / 180, enter: loop.t0, exit: loop.t0, span: reps * (loop.t1 - loop.t0), beats, at } : null;
+  return move && loop && traced ? { move, loop, count, yaw: yawDeg * Math.PI / 180, enter: loop.t0, exit: loop.t0, span: count * (loop.t1 - loop.t0) / beats, beats, at } : null;
 }
 /** One beat of the title medley, for the music: when it falls in the round, how long until the next, which step. */
 export interface Beat { t: number; len: number; step: number; name: string }
@@ -317,26 +319,30 @@ function beatsOf(m: Seg[]): Beat[] {
 }
 const BLEND = 0.36;          // seconds a change of step takes
 const PHASE = 0.15;          // how far apart, in beats, the two steps' beats may be at a change (for the music)
+const OFF = 0.4;             // how many beats a step may run over or under its count
 /** Turns the whole dancer about the upright axis, so a step filmed at an angle is danced to the audience. */
 function turn(P: Pose, a: number) {
   const c = Math.cos(a), s = Math.sin(a);
   const r = (v: Vector3) => { const x = v.x * c + v.z * s; v.z = -v.x * s + v.z * c; v.x = x; };
-  for (const v of [P.pel, P.sd, P.chest, P.neck, P.head, P.headDir, P.face, P.hipAxis, P.shAxis]) r(v);
+  for (const v of [P.pel, P.sd, P.chest, P.neck, P.head, P.headDir, P.headUp, P.face, P.hipAxis, P.shAxis]) r(v);
   for (const q of P.side) for (const key of sideKeys) r(q[key]);
 }
-const fa = makePose(), fb = makePose();
-/** One moment of a step as the title shows it: the loop wraps round, the dancer faces the audience, the feet are
- *  checked. Between two film frames the bones turn at a steady rate, so a snapped kick is spread over the frame. */
+/** One moment of a step as the title shows it: the loop wraps round, the dancer faces the audience, the feet are checked. */
 function sampleSeg(s: Seg, t: number, out: Pose) {
-  const len = s.loop.t1 - s.loop.t0, fps = s.move.data.fps;
-  const f = (s.loop.t0 + ((((t - s.loop.t0) % len) + len) % len)) * fps, i = Math.floor(f);
-  samplePose(s.move, i / fps, fa, { mirror: false, loop: s.loop });
-  samplePose(s.move, (i + 1) / fps, fb, { mirror: false, loop: s.loop });
-  blendPose(out, fa, fb, f - i);
+  const len = s.loop.t1 - s.loop.t0;
+  samplePose(s.move, s.loop.t0 + ((((t - s.loop.t0) % len) + len) % len), out, { mirror: false, loop: s.loop, close: true });
   if (s.yaw) turn(out, s.yaw);
 }
+/** How long a step is danced between two moments of its loop: as many times round as brings it nearest its count of beats. */
+function spanOf(s: Seg, enter: number, exit: number) {
+  const len = s.loop.t1 - s.loop.t0, part = (((exit - enter) % len) + len) % len;
+  return part + Math.max(0, Math.round((s.count * len / s.beats - part) / len)) * len;
+}
+/** How many beats that is too many or too few, for the tune is written for each step's own count. */
+const offCount = (s: Seg, enter: number, exit: number) => Math.abs(spanOf(s, enter, exit) * s.beats / (s.loop.t1 - s.loop.t0) - s.count);
 /** Finds, for each change of step, the moment to leave one loop and the moment to join the next: both with a
- *  foot on the ground where the steps allow, and as alike in pose and in motion as they can be. */
+ *  foot on the ground where the steps allow, as alike in pose and in motion as they can be, and with each step
+ *  danced for its count of beats. */
 function matchSteps(m: Seg[]) {
   if (m.length < 2) return;
   const P = makePose(), keys = ['hip', 'kn', 'an', 'to', 'sh', 'el', 'ha'] as const;
@@ -351,39 +357,58 @@ function matchSteps(m: Seg[]) {
     }
     return { len, n, pts, low };
   });
-  for (let a = 0; a < m.length; a++) {
-    const b = (a + 1) % m.length, A = clips[a], B = clips[b];
-    let best = Infinity, bi = 0, bj = 0;
-    // First choice: a foot down in both, and the new step still on the ground a fifth of a second on, so the
-    // dancer is never lifted into a jump half way through the change.
-    for (const pass of [2, 1, 0]) {
-      for (let i = 0; i < A.n; i++) {
-        if (pass && A.low[i] > 0.12) continue;
-        const p = A.pts[i], p0 = A.pts[(i + A.n - 2) % A.n], p1 = A.pts[(i + 2) % A.n];
-        for (let j = 0; j < B.n; j++) {
-          if (pass && B.low[j] > 0.12) continue;
-          if (pass === 2 && Math.max(B.low[(j + 3) % B.n], B.low[(j + 6) % B.n]) > 0.12) continue;
-          const q = B.pts[j], q0 = B.pts[(j + B.n - 2) % B.n], q1 = B.pts[(j + 2) % B.n];
-          let d = 0, v = 0;
-          for (let c = 0; c < p.length; c++) { d += (p[c] - q[c]) ** 2; v += (p1[c] - p0[c] - q1[c] + q0[c]) ** 2; }
-          // The beat goes on through the change: leave and join at the same point between two beats.
-          const fa = (((A.len * i / A.n - m[a].at) / (A.len / m[a].beats)) % 1 + 1) % 1, fb = (((B.len * j / B.n - m[b].at) / (B.len / m[b].beats)) % 1 + 1) % 1;
-          const dp = Math.min(Math.abs(fa - fb), 1 - Math.abs(fa - fb));
-          if (pass && dp > PHASE) continue;
-          const cost = Math.sqrt(d) + 0.6 * Math.sqrt(v);
-          if (cost < best) { best = cost; bi = i; bj = j; }
-        }
+  // What each change costs, for every moment to leave and every moment to join. A foot down in both comes first, then
+  // the new step still on the ground a fifth of a second on, so the dancer is never lifted into a jump half way
+  // through the change; and the beat goes on, so he leaves and joins at the same point between two beats.
+  const beatAt = (s: Seg, t: number) => { const x = (t - s.at) * s.beats / (s.loop.t1 - s.loop.t0); return x - Math.floor(x); };
+  const change = clips.map((A, a) => {
+    const b = (a + 1) % m.length, B = clips[b], cost: number[][] = [];
+    for (let i = 0; i < A.n; i++) {
+      const p = A.pts[i], p0 = A.pts[(i + A.n - 2) % A.n], p1 = A.pts[(i + 2) % A.n], row: number[] = [];
+      for (let j = 0; j < B.n; j++) {
+        const q = B.pts[j], q0 = B.pts[(j + B.n - 2) % B.n], q1 = B.pts[(j + 2) % B.n];
+        let d = 0, v = 0;
+        for (let c = 0; c < p.length; c++) { d += (p[c] - q[c]) ** 2; v += (p1[c] - p0[c] - q1[c] + q0[c]) ** 2; }
+        const gap = Math.abs(beatAt(m[a], A.len * i / A.n) - beatAt(m[b], B.len * j / B.n));
+        const air = A.low[i] > 0.12 || B.low[j] > 0.12 || Math.min(gap, 1 - gap) > PHASE ? 100
+          : Math.max(B.low[(j + 3) % B.n], B.low[(j + 6) % B.n]) > 0.12 ? 10 : 0;
+        row.push((Math.sqrt(d) + 0.6 * Math.sqrt(v)) ** 2 + air * air);
       }
-      if (best < Infinity) break;
+      cost.push(row);
     }
-    m[a].exit = m[a].loop.t0 + A.len * bi / A.n;
-    m[b].enter = m[b].loop.t0 + B.len * bj / B.n;
+    return cost;
+  });
+  // For each moment to join a step and each moment to join the next one: the best moment to leave in between.
+  const leave = m.map((s, a) => {
+    const n = clips[a].n, nb = clips[(a + 1) % m.length].n, at: number[][] = [];
+    for (let e = 0; e < n; e++) {
+      const row = new Array<number>(nb).fill(-1);
+      for (let i = 0; i < n; i++) if (offCount(s, clips[a].len * e / n, clips[a].len * i / n) <= OFF)
+        for (let j = 0; j < nb; j++) if (row[j] < 0 || change[a][i][j] < change[a][row[j]][j]) row[j] = i;
+      at.push(row);
+    }
+    return at;
+  });
+  // The whole round together: a cheap change must not leave the next step with only bad ones.
+  let best = Infinity, joins: number[] = [];
+  for (let e0 = 0; e0 < clips[0].n; e0++) {
+    let sum = clips[0].pts.map((_, e) => e === e0 ? 0 : Infinity);
+    const from: number[][] = [];
+    m.forEach((_, a) => {
+      const nb = clips[(a + 1) % m.length].n, next = new Array<number>(nb).fill(Infinity), src = new Array<number>(nb).fill(0);
+      sum.forEach((x, e) => { if (x < Infinity) for (let j = 0; j < nb; j++) { const i = leave[a][e][j]; if (i >= 0 && x + change[a][i][j] < next[j]) { next[j] = x + change[a][i][j]; src[j] = e; } } });
+      sum = next; from.push(src);
+    });
+    if (sum[e0] < best) {
+      best = sum[e0]; joins = [];
+      for (let a = m.length - 1, e = e0; a >= 0; a--) joins[a] = e = from[a][e];
+    }
   }
-  for (let a = 0; a < m.length; a++) {
-    const len = clips[a].len, extra = (((m[a].exit - m[a].enter) % len) + len) % len;
-    // The part loop that joins the two moments counts as one of the repeats when it is most of a loop already.
-    m[a].span = m[a].reps * len + extra - (extra > len / 2 && (m[a].reps - 1) * len + extra >= len * 0.9 ? len : 0);
-  }
+  if (joins.length) m.forEach((s, a) => {
+    s.enter = s.loop.t0 + clips[a].len * joins[a] / clips[a].n;
+    s.exit = s.loop.t0 + clips[a].len * leave[a][joins[a]][joins[(a + 1) % m.length]] / clips[a].n;
+  });
+  for (const s of m) s.span = spanOf(s, s.enter, s.exit);
 }
 
 /** Seeded random numbers, so the clouds and flowers are the same on every visit. */
@@ -411,15 +436,15 @@ export class TitleArt {
   constructor(private canvas: HTMLCanvasElement) {
     this.g = canvas.getContext('2d')!;
     // Split jumps (turned a little so he faces the audience: in the film he lands part turned to his left), squat
-    // kicks in step with the line behind him, the squat spin, the side-split squat, and the leaning squat kicks
-    // turned three-quarter on so the kicking leg shows. The order keeps like next to like.
+    // kicks in step with the line behind him, the knee drops of the squat spin, the side-split squat, and the long solo's
+    // squat kicks, which he dances three-quarter on there, so the kicking leg shows. The order keeps like next to like.
     // Beats: a split jump is two beats, the landing and the top of the jump; the squat kicks one beat to a kick; the
-    // spin four steps; the side-split squat a hop on each of its four beats; the leaning kicks one to a kick.
-    this.medley = [seg('roznizhka', 'one', 3, -22, 2, 0.845), seg('linked-squat-kicks', 'cycle', 2, 0, 2, 0.0), seg('squat-spin', 'turn', 1, 0, 4, 0.42),
-      seg('side-split-squat', 'one', 1, 0, 4, 0.0), seg('leaning-squat-kicks', 'pair', 3, 38, 2, 0.2)]
+    // knee drops one each; the side-split squat a hop on each of its four beats; the solo's kicks one to a kick.
+    this.medley = [seg('roznizhka', 'one', 6.3, -20, 2, 0.835), seg('linked-squat-kicks', 'cycle', 4, 0, 2, 0.0), seg('squat-spin', 'swings', 4, 0, 4, 0.0),
+      seg('side-split-squat', 'one', 4, 0, 4, 0.08), seg('leaning-squat-kicks', 'pair', 5, 0, 2, 0.38)]
       .filter((s): s is Seg => !!s);
     matchSteps(this.medley);
-    this.line = seg('linked-squat-kicks', 'cycle', 1, 0, 2, 0);
+    this.line = seg('linked-squat-kicks', 'cycle', 2, 0, 2, 0);
     // The line keeps time with the soloist: it dances a whole number of its loops to each round of the medley (within
     // two or three hundredths of true speed), set so that when he takes up its step he is in unison with it.
     let at = 0;

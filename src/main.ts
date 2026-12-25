@@ -9,7 +9,8 @@ import { Figure, type Group } from './figure';
 import { Trail, KeyGhosts, FigureSource } from './trail';
 import { HDDancer, LAG as HD_LAG } from './hd/dancer';
 import { meter, meterShare } from './hd/hdm';
-import { bendWindow, partTurn, armsApart } from './hd/rig';
+import { BUILT, partTurn, armsApart, handSweeps } from './hd/rig';
+import { ROLLS, rollsAt, rollsOf } from './hd/roll';
 import dancerUrl from './hd/assets/dancer.hdm?url';
 import dancerColor from './hd/assets/dancer-color.webp?url';
 import dancerNormal from './hd/assets/dancer-normal.webp?url';
@@ -28,8 +29,8 @@ import foliageUrl from './hd/assets/foliage.webp?url';
 import signsUrl from './hd/assets/signs.webp?url';
 import { HDSetting } from './hd/setting';
 import { Ribbons, Footprints, buildTracks, type Tracks, type RibbonPart } from './paths';
-import { MOVES, TOTAL_MOVES, makePose, samplePose } from './moves';
-import { blendPose, copyPose, shiftPose } from './blend';
+import { MOVES, TOTAL_MOVES, endsApart, makePose, samplePose } from './moves';
+import { blendTurning, Carry, copyPose, extendPose, mixDir, shiftPose, turnBetween } from './blend';
 import type { LoopDef, Move, Pose } from './types';
 import { initTitle } from './title';
 import { initFilm } from './film';
@@ -94,11 +95,22 @@ function start() {
 
   // ---------- Scene ----------
   const scene = new T.Scene();
+  scene.matrixAutoUpdate = false;       // it never moves: three then works out again only what did
   const cam = new T.PerspectiveCamera(32, 1, 0.1, 80);
   renderer.autoClear = false;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = T.PCFSoftShadowMap;
   renderer.shadowMap.autoUpdate = false;
+  // The dancer is on layer 1 alone and drawn once, in the second pass (see frame). The first pass draws the shadow map
+  // for the floor, so he is let into the shadows there, and only there.
+  const shadows = renderer.shadowMap as unknown as { render(lights: T.Light[], scene: T.Scene, camera: T.Camera): void };
+  const drawShadows = shadows.render;
+  shadows.render = (lights, sc, camera) => {
+    const seen = camera.layers.mask;
+    camera.layers.enable(1);
+    drawShadows.call(shadows, lights, sc, camera);
+    camera.layers.mask = seen;
+  };
 
   const hemi = new T.HemisphereLight(0xffffff, 0xffffff, 1);
   const key = new T.DirectionalLight(0xffffff, 1);
@@ -123,9 +135,10 @@ function start() {
   const floorTex: Partial<Record<LookId, T.Texture>> = {};
 
   const figure = new Figure();
+  figure.root.matrixAutoUpdate = false;
   scene.add(figure.root);
   const cur = makePose(), ghostPose = makePose();
-  const curLag = makePose(), ghostLag = makePose();      // the HD dancer's pose a moment before, for his sash's swing
+  const curLag = makePose(), ghostLag = makePose();      // the pose a moment before, for the swing of the sash and the loose cloth
 
   /** Dance time for a moment before the present, following the loop that is playing. */
   function loopTime(t: number) {
@@ -134,31 +147,57 @@ function start() {
     const d = L.t1 - L.t0;
     return L.t0 + ((((t - L.t0) % d) + d) % d);
   }
-  const sampleOpts = () => ({ mirror: state.mirror, loop: state.loop });
+  const sampleOpts = () => ({ mirror: state.mirror, loop: state.loop, close: closes(state.loop) });
+  /** A loop with too little of the dance before it to lead into it, whose two ends are not far apart, is closed as it is read. */
+  const closes = (L: LoopDef) => L.inPlace && L.t0 < 0.3 && endsApart(state.move, L) < 1.1;
   // Loop seams. The last pose of a repeat and the first pose of the next are never quite the same, and a snap
   // between them reads as a glitch. So just before a repeat starts again the body turns toward its first pose:
   // a loop that runs straight on blends into the moments before its start (so the motion carries on), and a
   // loop that rests on its last pose turns toward the first one on the spot while it rests.
-  const seamA = makePose(), seamB = makePose(), seamBend = [0, 1, 2, 3].map(() => new T.Vector3());
+  const sixDirs = () => Array.from({ length: ROLLS }, () => new T.Vector3());
+  const seamA = makePose(), seamB = makePose(), seamRolls = sixDirs();
   let seamOn = true;      // QA scripts switch it off to measure the snap it removes
   const smooth = (x: number) => { x = Math.min(1, Math.max(0, x)); return x * x * (3 - 2 * x); };
-  function seamAt(): { k: number; tb: number; inPlace: boolean } | null {
-    const L = state.loop, fs = state.follow ? state.fs : null, len = L.t1 - L.t0;
-    if (!state.playing || len <= 0) return null;
+  // A part that rests before it starts again is cut out of a dance in full flight: most start and end with a hand or a
+  // foot at 4 metres a second. So he glides to a stop and gets under way as a body does: over the last moments before
+  // the rest, and the first after it, the picture runs up to a twentieth of a second off the clock (GLIDE / e), no more.
+  const GLIDE = 0.12, REST = 0.9;      // seconds of dance the glide takes; seconds a part rests on its last pose
+  const glideOf = (L: LoopDef) => Math.min(GLIDE, (L.t1 - L.t0) / 4);
+  /** The dance time to show at dance time t of a part, `rest` seconds of dance before it sets off again (none: it is under way). */
+  const setOff = (L: LoopDef, t: number, rest = 0) => { const g = glideOf(L), x = L.t0 + g - t + rest; return x > 0 ? L.t0 + g * Math.exp(-x / g) : t; };
+  /** The same, `rest` seconds of dance after it came to its end. */
+  const comeToRest = (L: LoopDef, t: number, rest = 0) => { const g = glideOf(L), x = t - (L.t1 - g) + rest; return x > 0 ? L.t1 - g * Math.exp(-x / g) : t; };
+  /** The dance time to show now, or `back` seconds of dance ago (what the cloth trails from: at rest it settles). */
+  function shownT(back = 0) {
+    const L = state.loop, fs = state.follow ? state.fs : null, v = state.speed, t = state.t - back;
+    if (!seamOn || !(state.playing || state.hold > 0)) return t;
     if (fs) {
-      if (fs.kind === 'rest' && !fs.thenCount && state.t >= L.t1 - 1e-6) {
-        const W = Math.min(0.3, fs.restLen);
-        return W > 0 && fs.left < W ? { k: smooth(1 - fs.left / W), tb: L.t0, inPlace: true } : null;
-      }
-      if (fs.kind !== 'dance' || !FL.runsOn(state.move, L) || fs.reps >= fs.target - 1) return null;
-    } else if (!L.inPlace) {
-      const W = 0.35;
-      return state.hold > 0 && state.hold < W ? { k: smooth(1 - state.hold / W), tb: L.t0, inPlace: true } : null;
+      const on = FL.runsOn(state.move, L);
+      if (fs.kind === 'count') return setOff(L, L.t0, fs.left * v + back);
+      if (fs.kind === 'rest') return comeToRest(L, L.t1, (fs.restLen - fs.left) * v - back);
+      if ((!on || fs.reps >= fs.target - 1) && state.t > L.t1 - glideOf(L)) return comeToRest(L, t);
+      return on && fs.reps > 0 ? t : setOff(L, t);
     }
+    if (L.inPlace) return t;
+    if (state.hold > 0) return comeToRest(L, L.t1, (REST - state.hold) * v - back);
+    return state.t > L.t1 - glideOf(L) ? comeToRest(L, t) : setOff(L, t);
+  }
+  /** kLag and tLag: the same as k and tb a moment (HD_LAG) before. */
+  function seamAt(): { k: number; tb: number; kLag: number; tLag: number; inPlace: boolean } | null {
+    const L = state.loop, fs = state.follow ? state.fs : null, len = L.t1 - L.t0;
+    if (!(state.playing || state.hold > 0) || len <= 0) return null;
+    // He turns from the last pose of the part to its first over the end of the rest, and is already on his way as it starts.
+    const turn = (left: number, W: number) => left > 0 && left < W ? { k: smooth(1 - left / W), tb: setOff(L, L.t0, left * state.speed),
+      kLag: smooth(1 - (left + HD_LAG) / W), tLag: setOff(L, L.t0, left * state.speed + HD_LAG), inPlace: true } : null;
+    if (fs) {
+      if (fs.kind === 'rest' && !fs.thenCount) return turn(fs.left, Math.min(0.4, fs.restLen));
+      if (fs.kind !== 'dance' || !FL.runsOn(state.move, L) || fs.reps >= fs.target - 1) return null;
+    } else if (!L.inPlace) return turn(state.hold, 0.45);
+    if (closes(L)) return null;
     const w = seamWidth(L), into = state.t - (L.t1 - w);
     if (into <= 0) return null;
-    const back = L.t0 - (L.t1 - state.t);
-    return { k: smooth(into / w), tb: back >= 0 ? back : L.t0, inPlace: false };
+    const before = L.t0 - (L.t1 - state.t);
+    return { k: smooth(into / w), tb: before >= 0 ? before : L.t0, kLag: smooth((into - HD_LAG) / w), tLag: (before >= 0 ? before : L.t0) - HD_LAG, inPlace: false };
   }
   /** Dance seconds a straight-on loop takes to turn its end into its start: longer when the two are far apart,
    *  so no joint moves faster across the seam than it does in the dance itself. */
@@ -175,39 +214,94 @@ function start() {
     }
     return w;
   }
+  const back = new Carry(), backLag = new Carry();
+  let turningBack = false;
   function blendSeam(P: Pose, lag?: Pose) {
-    const s = seamOn ? seamAt() : null;
+    const s = seamOn ? seamAt() : null, first = !turningBack;
+    turningBack = !!s && s.inPlace;
     if (!s || s.k <= 0) return;
-    copyPose(seamA, P);
     samplePose(state.move, s.tb, seamB, sampleOpts());
-    if (s.inPlace) shiftPose(seamB, P.pel.x - seamB.pel.x, P.pel.z - seamB.pel.z);
-    blendPose(P, seamA, seamB, s.k);
-    if (P.bend) { const b = bendAt(s.tb, seamBend); for (let k = 0; k < 4; k++) P.bend[k].lerp(b[k], s.k); }
+    let by: number;
+    if (s.inPlace) {        // from his rest, while the first pose already gets under way
+      shiftPose(seamB, P.pel.x - seamB.pel.x, P.pel.z - seamB.pel.z);
+      if (first) back.start(P, seamB);
+      copyPose(P, seamB); back.apply(P, 1 - s.k); by = back.by;
+    } else {
+      copyPose(seamA, P); by = turnBetween(seamA, seamB);
+      blendTurning(P, seamA, seamB, s.k, by);
+    }
+    if (P.rolls) mixRolls(P.rolls, P.rolls, rollAt(s.tb, seamRolls), s.k);
     if (P.part !== undefined) P.part += (partAt(s.tb) - P.part) * s.k;
     if (P.arms !== undefined) P.arms += (armsAt(s.tb) - P.arms) * s.k;
+    if (P.sweep) mixSweep(P.sweep, sweepAt(s.tb), s.k);
     if (!lag) return;
     // the same blend a moment earlier
-    copyPose(seamA, lag);
-    samplePose(state.move, s.inPlace ? s.tb : s.tb - HD_LAG, seamB, sampleOpts());
-    if (s.inPlace) shiftPose(seamB, lag.pel.x - seamB.pel.x, lag.pel.z - seamB.pel.z);
-    blendPose(lag, seamA, seamB, s.k);
+    lagSample(s.tLag, seamB);
+    if (s.inPlace) {
+      shiftPose(seamB, lag.pel.x - seamB.pel.x, lag.pel.z - seamB.pel.z);
+      if (first) backLag.start(lag, seamB);
+      copyPose(lag, seamB); backLag.apply(lag, 1 - s.kLag);
+    } else { copyPose(seamA, lag); blendTurning(lag, seamA, seamB, s.kLag); }
   }
-  const poseAt = (t: number) => { samplePose(state.move, loopTime(t), ghostPose, sampleOpts()); figure.apply(ghostPose); };
+  /** The way the limbs are rolled, from a's to b's (both in the trunk's own frame, so they turn with the body). */
+  function mixRolls(out: T.Vector3[], a: T.Vector3[], b: T.Vector3[], k: number) {
+    for (let i = 0; i < ROLLS; i++) mixDir(out[i], rollA.copy(a[i]).normalize(), rollB.copy(b[i]).normalize(), k);
+  }
+  const rollA = new T.Vector3(), rollB = new T.Vector3();
+  // A new move or part picked while he dances: he passes into it from the pose he was in, on the spot where it starts,
+  // instead of jumping there between two frames.
+  const CARRY = 0.5;       // seconds on the clock
+  const from = makePose(), fromLag = makePose(), fromRolls = sixDirs();
+  const carried = new Carry(), carriedLag = new Carry();
+  let carry = 0, fromPart = 0, fromArms = 0, fromSweep: [number, number] = [0, 0];
+  const mixSweep = (a: [number, number], b: [number, number], k: number) => { a[0] += (b[0] - a[0]) * k; a[1] += (b[1] - a[1]) * k; };
+  function carryOn() {
+    carry = 0;
+    if (!state.playing || !drawnSig || title.isOpen()) return;
+    copyPose(from, cur); copyPose(fromLag, curLag);
+    if (cur.rolls) for (let i = 0; i < ROLLS; i++) fromRolls[i].copy(cur.rolls[i]).normalize();
+    fromPart = cur.part ?? 0; fromArms = cur.arms ?? 0; fromSweep = cur.sweep ?? [0, 0];
+    carry = CARRY + 1;      // (more than CARRY: not begun)
+  }
+  function blendCarry(P: Pose, dt: number, lag?: Pose) {
+    if (carry <= 0) return;
+    if (!seamOn) { carry = 0; return; }
+    if (carry > CARRY) { carry = CARRY; carried.start(from, P); if (lag) carriedLag.start(fromLag, lag); }
+    carry -= Math.min(dt, 0.05);
+    if (carry <= 0) return;
+    const left = 1 - smooth(1 - carry / CARRY);
+    carried.apply(P, left);
+    if (P.rolls) mixRolls(P.rolls, fromRolls, P.rolls, 1 - left);
+    if (P.part !== undefined) P.part += (fromPart - P.part) * left;
+    if (P.arms !== undefined) P.arms += (fromArms - P.arms) * left;
+    if (P.sweep) mixSweep(P.sweep, fromSweep, left);
+    if (lag) carriedLag.apply(lag, left);
+  }
+  const poseAt = (t: number) => { t = loopTime(t); samplePose(state.move, t, ghostPose, sampleOpts()); lagSample(t - HD_LAG, ghostLag); figure.apply(ghostPose, ghostLag); };
   const figureSource = new FigureSource(figure);
   const trail = new Trail(figureSource, poseAt), keyGhosts = new KeyGhosts(figureSource, poseAt);
   // The HD look's dancer (src/hd), loaded the first time that look is picked. Until it is ready the mannequin stands in.
   let hd: HDDancer | null = null, hdLoading = false, hdTrail: Trail | null = null, hdKeys: KeyGhosts | null = null;
   let hdSet: HDSetting | null = null;
-  // HD draws each pose a touch smoothed in time: a quarter of it from 0.05 s before and a quarter from 0.05 s after,
-  // blended by bone directions so every limb keeps its length. A traced joint that jumps in one frame then turns
-  // over three or four, as a body would; the beats, the kicks and the landings keep their times. The other looks
-  // keep the traced frames exactly.
-  // It also reads how each elbow and knee bends over the 0.6 s around the pose (rig.ts bendWindow), for the limbs'
-  // twist. Not for the pose a moment before (bend false), which only swings the sash.
-  const SMOOTH = 0.05, raw = Array.from({ length: 13 }, () => makePose()), smC = makePose();
-  function bendAt(t: number, out?: T.Vector3[]) {
-    for (let k = 0; k < 13; k++) samplePose(state.move, t + (k - 6) * SMOOTH, raw[k], sampleOpts());
-    return bendWindow(raw, out);
+  // HD also needs how each limb is turned about its own line, read from the whole move at once (roll.ts) the first time
+  // the move is danced. A loop that is closed as it is read has its two ends drawn together here too.
+  const rollPose = makePose(), rollSets = new Map<string, Float32Array>();
+  function rollAt(t: number, out = sixDirs()) {
+    const m = state.move, key = m.id + '|' + state.mirror, fps = m.data.fps, L = state.loop;
+    let v = rollSets.get(key);
+    if (!v) {
+      const o = { mirror: state.mirror, loop: L, close: false };
+      v = rollsOf(m.data.frames, i => { samplePose(m, i / fps, rollPose, o); return rollPose; }, BUILT);
+      rollSets.set(key, v);
+    }
+    for (const d of out) d.set(0, 0, 0);
+    rollsAt(v, t * fps, out);
+    if (closes(L)) {
+      const w = Math.min(0.22, 0.3 * (L.t1 - L.t0)), x = (t - L.t1) / w + 1, y = 1 - (t - L.t0) / w;
+      const k = x > 0 && x <= 1 ? -smooth(x) / 2 : y > 0 && y <= 1 ? smooth(y) / 2 : 0;
+      if (k) { rollsAt(v, L.t1 * fps, out, k); rollsAt(v, L.t0 * fps, out, -k); }
+    }
+    return out;
   }
   // HD only: how far the legs part so the boots' shafts never pass through each other (rig.ts partTurn), and how far
   // the forearms stack apart where they fold across the chest (rig.ts armsApart). Each is read on a fixed grid of
@@ -216,12 +310,12 @@ function start() {
   // still parts them round it; the arms' sign kept with its size), then eased over 0.17 s either side, so the limbs
   // part and close over several frames.
   const PART_DT = 1 / 30, PART_HOLD = 4, PART_EASE = 0.167;
-  function heldEase(fn: (P: Pose) => number, hold = PART_HOLD, ease = PART_EASE) {
-    const vals = new Map<number, number>(), pose = makePose();
+  function heldEase(fn: (P: Pose, before: Pose) => number, hold = PART_HOLD, ease = PART_EASE) {
+    const vals = new Map<number, number>(), pose = makePose(), before = makePose();
     let key = '';
     const grid = (j: number) => {
       let v = vals.get(j);
-      if (v === undefined) { samplePose(state.move, j * PART_DT, pose, sampleOpts()); v = fn(pose); vals.set(j, v); }
+      if (v === undefined) { samplePose(state.move, j * PART_DT, pose, sampleOpts()); if (fn.length > 1) samplePose(state.move, (j - 1) * PART_DT, before, sampleOpts()); v = fn(pose, before); vals.set(j, v); }
       return v;
     };
     return (t: number) => {
@@ -241,14 +335,24 @@ function start() {
   // (the arms over a shorter hold and easing: folded arms open out fast, and a stack kept after they had opened held
   // a hand past its reach)
   const partAt = heldEase(partTurn), armsAt = heldEase(armsApart, 2, 0.1);
-  function hdSample(t: number, out: Pose, bend = true) {
-    if (bend) { out.bend = bendAt(t, out.bend); out.part = partAt(t); out.arms = armsAt(t); }
-    else {
-      out.bend = undefined; out.part = undefined; out.arms = undefined;
-      for (let k = 5; k < 8; k++) samplePose(state.move, t + (k - 6) * SMOOTH, raw[k], sampleOpts());
-    }
-    blendPose(smC, raw[5], raw[7], 0.5);
-    blendPose(out, raw[6], smC, 0.5);
+  // (a hand counts as sweeping past the head for a tenth of a second round each fast moment: at a clap it turns back)
+  const sweeps = ([0, 1] as const).map(s => heldEase((P, B) => handSweeps(P, B, s, PART_DT), 3, 0.1));
+  const sweepAt = (t: number): [number, number] => [sweeps[0](t), sweeps[1](t)];
+  function hdSample(t: number, out: Pose) {
+    out.rolls = rollAt(t, out.rolls); out.part = partAt(t); out.arms = armsAt(t); out.sweep = sweepAt(t);
+    samplePose(state.move, t, out, sampleOpts());
+  }
+  /** The pose at t, a moment before the one shown, which only swings the sash and the loose cloth. A closed loop comes
+   *  round from its end; before the dance begins he is taken to have come the way he sets off, or the cloth would hang
+   *  still in his first pose and jump in the next. */
+  const lagA = makePose(), lagB = makePose();
+  function lagSample(t: number, out: Pose) {
+    const L = state.loop, o = sampleOpts();
+    out.rolls = undefined; out.part = undefined; out.arms = undefined; out.sweep = undefined;
+    if (o.close && t < L.t0) t += L.t1 - L.t0;
+    if (t >= 0) { samplePose(state.move, t, out, o); return; }
+    samplePose(state.move, 0, lagA, o); samplePose(state.move, HD_LAG, lagB, o);
+    extendPose(out, lagA, lagB, t / HD_LAG);
   }
   // Each repeat asks for the same frozen poses. Share them between HD trails and
   // key poses, bounded even for a long capture. The live dancer is always posed afresh.
@@ -312,7 +416,7 @@ function start() {
       const ghosts = { ...lite, bake(pos: Float32Array, nor: Float32Array) {
         const cached = frozenHD.get(time);
         if (cached) { pos.set(cached.pos); nor.set(cached.nor); return; }
-        hdSample(time, ghostPose); hdSample(time - HD_LAG, ghostLag, false);
+        hdSample(time, ghostPose); lagSample(time - HD_LAG, ghostLag);
         d.apply(ghostPose, ghostLag);
         lite.bake(pos, nor);
         if (frozenHD.size < maxFrames) frozenHD.set(time, { pos: pos.slice(), nor: nor.slice() });
@@ -415,12 +519,13 @@ function start() {
     // the terrace's lawns, woods and path run on beyond the other looks' 80 m (their pixels stay as they were)
     cam.far = hdOn() ? 240 : 80; cam.updateProjectionMatrix();
     floor.visible = !hdOn();                // the terrace's own paving replaces the rug
-    figure.root.visible = !hdOn();
+    figure.root.visible = figure.root.matrixWorldAutoUpdate = !hdOn();
     showLegend();
     resetTrails();
   }
   function applyLook() {
     const L = LOOKS[state.look];
+    newPace();
     document.documentElement.setAttribute('data-look', state.look);
     bgColor.setHex(L.bg);
     floorTex[state.look] ??= floorTexture(state.look, renderer.capabilities.getMaxAnisotropy());
@@ -453,6 +558,43 @@ function start() {
   function goTo(az: number, pol: number, zoom: number) {
     view.taz = az + 2 * Math.PI * Math.round((view.taz - az) / (2 * Math.PI));
     view.tpol = pol; view.tzoom = zoom;
+  }
+  // The view goes with the dancer along a path worked out beforehand: where the middle of him (hips, hands and feet) is,
+  // evened out over about half a second to each side. So it neither rocks with his hips nor trails behind when he sets
+  // off: it is already on its way, as a cameraman who knows the dance would be.
+  const EVEN = 0.28, PATH_FPS = 30;        // seconds (the spread of the evening out), points of the path a second
+  const viewPaths = new Map<string, { n: number; p: Float32Array }>();
+  function viewPath() {
+    const L = state.loop, key = state.move.id + '|' + L.id + '|' + state.mirror, had = viewPaths.get(key);
+    if (had) return had;
+    const n = Math.max(2, Math.round((L.t1 - L.t0) * PATH_FPS)), raw = new Float32Array((n + 1) * 2), p = new Float32Array((n + 1) * 2);
+    for (let i = 0; i <= n; i++) {
+      samplePose(state.move, L.t0 + (L.t1 - L.t0) * i / n, seamA, sampleOpts());
+      let x = 2 * seamA.pel.x, z = 2 * seamA.pel.z;
+      for (const q of seamA.side) { x += q.ha.x + q.to.x; z += q.ha.z + q.to.z; }
+      raw[2 * i] = x / 6; raw[2 * i + 1] = z / 6;
+    }
+    // Past its ends a loop on the spot goes round; one that travels carries on the way it came, so it starts and ends exactly on him.
+    const at = (i: number, k: number) => L.inPlace ? raw[2 * (((i % n) + n) % n) + k]
+      : i < 0 ? 2 * raw[k] - raw[2 * Math.min(n, -i) + k] : i > n ? 2 * raw[2 * n + k] - raw[2 * Math.max(0, 2 * n - i) + k] : raw[2 * i + k];
+    const s = EVEN * PATH_FPS, R = Math.ceil(3 * s), g = Array.from({ length: R + 1 }, (_, j) => Math.exp(-j * j / (2 * s * s)));
+    const sum = 2 * g.reduce((u, v) => u + v, 0) - 1;
+    for (let i = 0; i <= n; i++) for (let k = 0; k < 2; k++) {
+      let v = at(i, k);
+      for (let j = 1; j <= R; j++) v += g[j] * (at(i - j, k) + at(i + j, k));
+      p[2 * i + k] = v / sum;
+    }
+    const made = { n, p };
+    viewPaths.set(key, made);
+    return made;
+  }
+  const FOLLOW = 8;                        // how fast the view closes in on the path, per second
+  const goal = new T.Vector3(), seenPel = new T.Vector3();
+  /** Where the view should look at dance time t: a little ahead on the path, by as much as it lags in getting there. */
+  function setGoal(t: number) {
+    const { n, p } = viewPath(), L = state.loop, f = Math.min(n, Math.max(0, (loopTime(t + state.speed / FOLLOW) - L.t0) / (L.t1 - L.t0) * n));
+    const i = Math.min(n - 1, Math.floor(f)), a = f - i;
+    goal.set(p[2 * i] + (p[2 * i + 2] - p[2 * i]) * a, targetY, p[2 * i + 1] + (p[2 * i + 3] - p[2 * i + 1]) * a);
   }
   /** Distance that keeps a dancer, with jumps, kicks and travel toward the camera, inside the free part of the view.
    *  (HD: a little closer on a narrow screen, where the width decides it: there the scenery would take two thirds of
@@ -539,6 +681,7 @@ function start() {
   // ---------- Controls ----------
   const PLAY = 'M3 2l11 6-11 6z', PAUSE = 'M3 2h4v12H3zM9 2h4v12H9z';
   function setPlaying(on: boolean) {
+    if (!on && state.playing && !state.follow && !state.hold) state.t = shownT();      // pause on the picture he sees
     state.playing = on;
     if (on && !state.loop.inPlace && state.t >= state.loop.t1 - 0.01 && !state.follow) state.t = state.loop.t0;
     // Follow along picks up from wherever the scrubber or the pose steps left the dancer.
@@ -612,6 +755,7 @@ function start() {
   const scrub = $<HTMLInputElement>('scrub'), ticks = $('ticks'), loopsEl = $('loops'), moveList = $('moveList');
   const keysInLoop = () => state.move.keys.filter(k => k.t >= state.loop.t0 - 1e-6 && k.t <= state.loop.t1 + 1e-6);
   function setLoop(L: LoopDef) {
+    carryOn();
     state.loop = L; state.t = L.t0; state.hold = 0;
     for (const b of loopsEl.querySelectorAll('button')) b.setAttribute('aria-pressed', String(b.dataset.loop === L.id));
     ticks.textContent = '';
@@ -949,6 +1093,10 @@ function start() {
 
 
   // ---------- Resize and frame loop ----------
+  // A device that cannot keep up draws a slightly less sharp picture before it drops frames: the motion comes first.
+  // Paced over windows of 60 frames of dancing (see keepPace), and only as far as it helps.
+  const SHARP = [1, 0.8, 0.65], SLOW = 21;       // shares of the full sharpness; milliseconds a frame, half the frames slower than this
+  const pace = { step: 0, next: 0, last: 0, gaps: [] as number[], before: 0, done: !!navigator.webdriver };
   let last = performance.now(), snapTarget = true, drawnSig = '', lastHeard = -1;
   const stripEl = $('strip'), hudParts = ['.movebar', '.title', '.native'].map(q => document.querySelector(q) as HTMLElement);
   // The caption box keeps the height of this move's longest caption, so a caption that wraps to more lines
@@ -983,7 +1131,7 @@ function start() {
   function resize() {
     fitCaption();
     const w = Math.max(1, stage.clientWidth), h = Math.max(1, stage.clientHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2) * SHARP[pace.step]);
     renderer.setSize(w, h, false);
     // Frame the figure between the move name and the caption, never under them; on a very short view, let it run under.
     const sr = stage.getBoundingClientRect();
@@ -1028,7 +1176,7 @@ function start() {
     const held = state.follow && (!welcome.hidden || !sheet.hidden);
     music.want(state.follow && state.playing && !held);
     const settled = view.taz === view.az && view.tpol === view.pol && view.tzoom === view.zoom
-      && cur.pel.x === target.x && cur.pel.z === target.z && targetY === target.y;
+      && goal.x === target.x && goal.z === target.z && targetY === target.y;
     if ((!state.playing || held) && settled && !snapTarget && now > awakeUntil && !(finishedAt && now - finishedAt < 6500) && sigOf() === drawnSig) {
       last = now; requestAnimationFrame(frame); return;
     }
@@ -1040,6 +1188,7 @@ function start() {
     const heardNow = music.playing ? music.heard() : -1;
     if (heardNow >= 0 && lastHeard >= 0) dt = Math.min(0.25, Math.max(0, heardNow - lastHeard));
     lastHeard = heardNow;
+    if (pace.next !== pace.step) { pace.step = pace.next; resize(); }      // before this frame is drawn, so none is lost
     const L = state.loop;
     if (state.playing && !held) {
       if (state.follow && state.fs) {
@@ -1048,29 +1197,36 @@ function start() {
         if (heardNow >= 0 && state.follow) scheduleMusic(heardNow);
       } else if (state.hold > 0) {
         state.hold -= dt;
-        if (state.hold <= 0) { state.hold = 0; state.t = L.t0; snapTarget = true; }
+        if (state.hold <= 0) { state.t = L.t0 - state.hold * state.speed; state.hold = 0; snapTarget = true; }
       } else {
         state.t += dt * state.speed;
         if (state.t >= L.t1) {
           if (L.inPlace) state.t = L.t0 + ((state.t - L.t0) % (L.t1 - L.t0));
-          else { state.t = L.t1; state.hold = 0.9; }      // rest on the last pose, then start again
+          else { state.hold = REST - (state.t - L.t1) / state.speed; state.t = L.t1; }      // rest on the last pose, then start again
         }
       }
     }
-    if (hdOn()) { hdSample(state.t, cur); hdSample(state.t - HD_LAG, curLag, false); }
-    else { samplePose(state.move, state.t, cur, sampleOpts()); cur.bend = undefined; cur.part = undefined; cur.arms = undefined; }
-    blendSeam(cur, hdOn() ? curLag : undefined);
+    const shown = shownT();
+    if (hdOn()) hdSample(shown, cur);
+    else { samplePose(state.move, shown, cur, sampleOpts()); cur.rolls = undefined; cur.part = undefined; cur.arms = undefined; cur.sweep = undefined; }
+    lagSample(shownT(HD_LAG), curLag);
+    blendSeam(cur, curLag);
+    blendCarry(cur, dt, curLag);
 
-    // The view follows the dancer's travel across the floor, but not the jumps.
-    const follow = snapTarget ? 1 : 1 - Math.exp(-dt * 4);
-    target.x += (cur.pel.x - target.x) * follow; target.z += (cur.pel.z - target.z) * follow;
-    target.y += (targetY - target.y) * follow;
-    snapTarget = false;
+    // The view follows the dancer's travel across the floor, but not the jumps. When he is somewhere else at once (another
+    // move or part, or a travelling one again from its start) he keeps his place in the picture, and the view settles from there.
+    setGoal(state.t);
+    if (snapTarget && state.playing && drawnSig) { target.x += cur.pel.x - seenPel.x; target.z += cur.pel.z - seenPel.z; }
+    else if (snapTarget) target.copy(goal);
+    const follow = 1 - Math.exp(-dt * FOLLOW);
+    target.x += (goal.x - target.x) * follow; target.z += (goal.z - target.z) * follow;
+    target.y += (goal.y - target.y) * follow / 2;
+    snapTarget = false; seenPel.copy(cur.pel);
     const k = 1 - Math.exp(-dt * 14);
     view.az += (view.taz - view.az) * k; view.pol += (view.tpol - view.pol) * k; view.zoom += (view.tzoom - view.zoom) * k;
     // Within a fraction of a millimetre or degree, arrive: a settled view can then stop being drawn.
     if (Math.abs(view.taz - view.az) < 2e-4 && Math.abs(view.tpol - view.pol) < 2e-4 && Math.abs(view.tzoom - view.zoom) < 2e-4) { view.az = view.taz; view.pol = view.tpol; view.zoom = view.tzoom; }
-    if (Math.abs(cur.pel.x - target.x) < 5e-4 && Math.abs(cur.pel.z - target.z) < 5e-4 && Math.abs(targetY - target.y) < 5e-4) { target.x = cur.pel.x; target.z = cur.pel.z; target.y = targetY; }
+    if (Math.abs(goal.x - target.x) < 5e-4 && Math.abs(goal.z - target.z) < 5e-4 && Math.abs(targetY - target.y) < 5e-4) target.copy(goal);
     if (state.film) {
       const F = state.move.data.film, half = Math.atan((F.height / 2) / (F.focal_px * cur.camZoom)), filmAspect = F.width / F.height;
       const fov = cam.aspect >= filmAspect ? half : Math.atan(Math.tan(half) * filmAspect / cam.aspect);
@@ -1103,7 +1259,7 @@ function start() {
     const HD = hdOn(), tr = HD ? hdTrail! : trail, kg = HD ? hdKeys! : keyGhosts;
     if (TR.after) tr.update(state.t);
     if (TR.poses || TR.next) kg.update(state.t, keyTimes, TR.poses, TR.next);
-    if (HD) { hd!.apply(cur, curLag); hd!.glint(cam); hd!.shadeFeet(); } else figure.apply(cur);
+    if (HD) { hd!.apply(cur, curLag); hd!.glint(cam); hd!.shadeFeet(); } else figure.apply(cur, curLag);
     if (TR.ribbons) ribbons.update(tracks, state.t, state.loop, state.parts);
     footprints.bold = hdOn();
     if (TR.prints || TR.next) footprints.update(tracks, state.t, TR.prints, TR.next, look.lr);
@@ -1124,18 +1280,37 @@ function start() {
     renderer.clearDepth();           // the present pose always draws over its own trail
     if (rimOnHim) rim.intensity = look.rim![1];
     cam.layers.set(1);
+    scene.matrixWorldAutoUpdate = false;      // nothing has moved since the first pass
     renderer.render(scene, cam);
+    scene.matrixWorldAutoUpdate = true;
     drawnSig = sigOf();
+    keepPace(now);
     checkSpeed(now);
     requestAnimationFrame(frame);
   }
+  /** Watches the pace and settles how sharp the picture can be. A step down that does not make the frames at least an
+   *  eighth quicker is taken back (a phone saving its battery shows 30 frames a second whatever is drawn). */
+  function keepPace(now: number) {
+    const p = pace;
+    if (p.done || !state.playing || document.hidden || p.next !== p.step) { p.last = 0; return; }
+    if (p.last && now - p.last < 250) p.gaps.push(now - p.last);
+    p.last = now;
+    if (p.gaps.length < 60) return;
+    const g = p.gaps.slice(15).sort((a, b) => a - b), mid = g[g.length >> 1];
+    p.gaps.length = 0;
+    if (p.before && mid > p.before * 0.875) { p.next = p.step - 1; p.done = true; }
+    else if (mid > SLOW && p.step < SHARP.length - 1 && renderer.getPixelRatio() * SHARP[p.step + 1] / SHARP[p.step] >= 1) { p.before = mid; p.next = p.step + 1; }
+    else p.done = true;
+  }
+  /** Another look costs another amount: full sharpness again, and a fresh look at the pace. */
+  function newPace() { pace.next = 0; pace.gaps.length = 0; pace.before = pace.last = 0; pace.done = !!navigator.webdriver; }
   // Moscow 1965 chosen for the person (not by them) is timed over its first 120 frames of dancing after the first 30:
   // if half of them take longer than 55 ms (under about 18 frames a second), this device is too slow for it, so
   // Costume comes back and Moscow 1965 is not chosen for them again here. Picking it by hand always keeps it.
   const speedCheck = { last: 0, gaps: [] as number[], done: false };
   function checkSpeed(now: number) {
     const c = speedCheck;
-    if (c.done || lookPicked || !hdOn() || !state.playing || document.hidden) { c.last = 0; return; }
+    if (c.done || lookPicked || !hdOn() || !state.playing || document.hidden || !pace.done) { c.last = 0; return; }
     if (c.last && now - c.last < 250) c.gaps.push(now - c.last);       // a longer gap is a pause, not a slow frame
     c.last = now;
     if (c.gaps.length < 150) return;

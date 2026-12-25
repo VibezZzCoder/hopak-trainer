@@ -9,14 +9,21 @@
 // Blending one pose into another with every limb keeping its length: the title's changes of step, and the
 // viewer's loop seams, where the end of a repeat runs into the start of the next.
 import { Vector3 } from 'three';
-import { BODY } from './moves';
+import { BODY, seatHead } from './moves';
 import type { Pose } from './types';
 
 export const sideKeys = ['sh', 'el', 'ha', 'tip', 'hip', 'kn', 'an', 'to'] as const;
 export function copyPose(out: Pose, p: Pose) {
   const o = out as unknown as Record<string, Vector3>, a = p as unknown as Record<string, Vector3>;
-  for (const key of ['pel', 'sd', 'chest', 'neck', 'head', 'headDir', 'face', 'hipAxis', 'shAxis']) o[key].copy(a[key]);
+  for (const key of ['pel', 'sd', 'chest', 'neck', 'head', 'headDir', 'headUp', 'face', 'hipAxis', 'shAxis']) o[key].copy(a[key]);
   for (let s = 0; s < 2; s++) for (const key of sideKeys) out.side[s][key].copy(p.side[s][key]);
+}
+/** The pose on the straight line through poses a and b, u of the way from a to b (less than none: before a). */
+export function extendPose(out: Pose, a: Pose, b: Pose, u: number) {
+  const o = out as unknown as Record<string, Vector3>, A = a as unknown as Record<string, Vector3>, B = b as unknown as Record<string, Vector3>;
+  for (const key of ['pel', 'chest', 'neck', 'head']) o[key].lerpVectors(A[key], B[key], u);
+  for (const key of ['sd', 'headDir', 'headUp', 'face', 'hipAxis', 'shAxis']) o[key].lerpVectors(A[key], B[key], u).normalize();
+  for (let s = 0; s < 2; s++) for (const key of sideKeys) out.side[s][key].lerpVectors(a.side[s][key], b.side[s][key], u);
 }
 /** Moves the whole body across the floor (not up or down). */
 export function shiftPose(P: Pose, dx: number, dz: number) {
@@ -55,32 +62,100 @@ export function mixDir(out: Vector3, a: Vector3, b: Vector3, k: number) {
   const sn = Math.sin(th), wa = Math.sin((1 - k) * th) / sn, wb = Math.sin(k * th) / sn;
   return out.set(a.x * wa + b.x * wb, a.y * wa + b.y * wb, a.z * wa + b.z * wb).normalize();
 }
-/** Between two steps. The bones turn from one pose toward the other and the body is built again from them, so
- *  every limb keeps its length; then the body is set down so the feet are as near the ground as the two poses say. */
-export function blendPose(out: Pose, A: Pose, B: Pose, k: number) {
-  out.pel.lerpVectors(A.pel, B.pel, k);
-  mixDir(out.sd, A.sd, B.sd, k); mixDir(out.headDir, A.headDir, B.headDir, k); mixDir(out.face, A.face, B.face, k);
-  mixDir(out.hipAxis, A.hipAxis, B.hipAxis, k); mixDir(out.shAxis, A.shAxis, B.shAxis, k);
+// A pose as the way each of its bones points: spine, head, face, hips, shoulders, then thigh, shin, foot, upper arm,
+// forearm and hand of the right side and the left. A body built from these has every limb at its own length.
+const BONES = 17, dirs = () => Array.from({ length: BONES }, () => new Vector3());
+function readDirs(d: Vector3[], P: Pose) {
+  d[0].copy(P.sd); d[1].copy(P.headDir); d[2].copy(P.face); d[3].copy(P.hipAxis); d[4].copy(P.shAxis);
+  for (let s = 0; s < 2; s++) {
+    const q = P.side[s], o = 5 + s * 6;
+    d[o].subVectors(q.kn, q.hip).normalize(); d[o + 1].subVectors(q.an, q.kn).normalize(); d[o + 2].subVectors(q.to, q.an).normalize();
+    d[o + 3].subVectors(q.el, q.sh).normalize(); d[o + 4].subVectors(q.ha, q.el).normalize(); d[o + 5].subVectors(q.tip, q.ha).normalize();
+  }
+}
+/** Builds the body around the hips from the way its bones point, and sets it down so that its lowest foot is at `low`. */
+function build(out: Pose, d: Vector3[], low: number) {
+  out.sd.copy(d[0]); out.headDir.copy(d[1]); out.face.copy(d[2]); out.hipAxis.copy(d[3]); out.shAxis.copy(d[4]);
   out.chest.copy(out.pel).addScaledVector(out.sd, BODY.chest);
   out.neck.copy(out.pel).addScaledVector(out.sd, BODY.spine);
-  out.head.copy(out.neck).addScaledVector(out.headDir, BODY.head);
+  seatHead(out);
   for (let s = 0; s < 2; s++) {
-    const sx = s === 0 ? -1 : 1, q = out.side[s], a = A.side[s], b = B.side[s];
-    const bone = (to: Vector3, from: Vector3, a0: Vector3, a1: Vector3, b0: Vector3, b1: Vector3, len: number) => {
-      ta.subVectors(a1, a0).normalize(); tb.subVectors(b1, b0).normalize();
-      to.copy(from).addScaledVector(mixDir(tc, ta, tb, k), len);
-    };
+    const sx = s === 0 ? -1 : 1, q = out.side[s], o = 5 + s * 6;
     q.hip.copy(out.pel).addScaledVector(out.hipAxis, sx * BODY.hipHalf); q.hip.y -= BODY.hipDrop;
-    bone(q.kn, q.hip, a.hip, a.kn, b.hip, b.kn, BODY.thigh);
-    bone(q.an, q.kn, a.kn, a.an, b.kn, b.an, BODY.shin);
-    bone(q.to, q.an, a.an, a.to, b.an, b.to, BODY.foot);
+    q.kn.copy(q.hip).addScaledVector(d[o], BODY.thigh);
+    q.an.copy(q.kn).addScaledVector(d[o + 1], BODY.shin);
+    q.to.copy(q.an).addScaledVector(d[o + 2], BODY.foot);
     q.sh.copy(out.neck).addScaledVector(out.sd, -BODY.shDrop).addScaledVector(out.shAxis, sx * BODY.shHalf);
-    bone(q.el, q.sh, a.sh, a.el, b.sh, b.el, BODY.upper);
-    bone(q.ha, q.el, a.el, a.ha, b.el, b.ha, BODY.fore);
-    bone(q.tip, q.ha, a.ha, a.tip, b.ha, b.tip, BODY.hand);
+    q.el.copy(q.sh).addScaledVector(d[o + 3], BODY.upper);
+    q.ha.copy(q.el).addScaledVector(d[o + 4], BODY.fore);
+    q.tip.copy(q.ha).addScaledVector(d[o + 5], BODY.hand);
   }
-  const dy = lowest(A) + (lowest(B) - lowest(A)) * k - lowest(out);
+  const dy = low - lowest(out);
   for (const v of [out.pel, out.chest, out.neck, out.head]) v.y += dy;
   for (const q of out.side) for (const key of sideKeys) q[key].y += dy;
   tidyFeet(out);
+}
+const dA = dirs(), dB = dirs(), dO = dirs();
+/** Between two steps. The bones turn from one pose toward the other and the body is built again from them, so
+ *  every limb keeps its length; then the body is set down so the feet are as near the ground as the two poses say. */
+export function blendPose(out: Pose, A: Pose, B: Pose, k: number) {
+  readDirs(dA, A); readDirs(dB, B);
+  const low = lowest(A) + (lowest(B) - lowest(A)) * k;
+  out.pel.lerpVectors(A.pel, B.pel, k);
+  for (let i = 0; i < BONES; i++) mixDir(dO[i], dA[i], dB[i], k);
+  build(out, dO, low);
+}
+/** Turns the whole body on the spot, by an angle in radians to his left. */
+export function turnPose(P: Pose, ang: number) {
+  const s = Math.sin(ang), c = Math.cos(ang), ox = P.pel.x, oz = P.pel.z;
+  const dir = (v: Vector3) => v.set(v.x * c + v.z * s, v.y, v.z * c - v.x * s);
+  const at = (v: Vector3) => { v.x -= ox; v.z -= oz; dir(v); v.x += ox; v.z += oz; };
+  for (const v of [P.chest, P.neck, P.head]) at(v);
+  for (const v of [P.sd, P.headDir, P.headUp, P.face, P.hipAxis, P.shAxis]) dir(v);
+  for (const q of P.side) for (const key of sideKeys) at(q[key]);
+}
+/** The angle from the way one pose faces to the way another does, the short way round. */
+export function turnBetween(A: Pose, B: Pose) {
+  const d = Math.atan2(-B.hipAxis.z, B.hipAxis.x) - Math.atan2(-A.hipAxis.z, A.hipAxis.x);
+  return Math.atan2(Math.sin(d), Math.cos(d));
+}
+/** blendPose for two poses that may face different ways: he turns as one body from the one to the other while the
+ *  limbs change, instead of hips, chest and each limb taking its own way round. A and B are used up. */
+export function blendTurning(out: Pose, A: Pose, B: Pose, k: number, by = turnBetween(A, B)) {
+  turnPose(A, by * k); turnPose(B, by * (k - 1));
+  blendPose(out, A, B, k);
+}
+const UP = new Vector3(0, 1, 0);
+/** The bone a foot or a hand hangs on, -1 for the rest. */
+const OF = (i: number) => (i >= 5 && (i - 5) % 3 === 2 ? i - 1 : -1);
+/** Passes from the pose a dancer was in when another move was picked into that move, which goes on meanwhile. What
+ *  each bone was off by at the change dies away about an axis of its own that stays put, so a limb that has half a
+ *  circle to go still takes one clear way there while its goal moves. Feet and hands turn with the shin and the
+ *  forearm, and only the rest is their own. */
+export class Carry {
+  private axis = dirs(); private angle = new Float64Array(BONES); private low = 0;
+  /** How far he has to turn on the spot, in radians. */
+  by = 0;
+  start(A: Pose, B: Pose) {
+    this.by = turnBetween(A, B); this.low = lowest(A) - lowest(B);
+    readDirs(dA, A); readDirs(dB, B);
+    for (let i = 0; i < BONES; i++) {
+      const a = dA[i].applyAxisAngle(UP, this.by), b = dB[i], x = this.axis[i], o = OF(i);      // both as the new move faces
+      if (o >= 0) a.applyAxisAngle(this.axis[o], -this.angle[o]);
+      x.crossVectors(b, a); this.angle[i] = Math.atan2(x.length(), a.dot(b));
+      if (x.lengthSq() < 1e-8) x.set(Math.abs(b.y) > 0.9 ? 1 : 0, Math.abs(b.y) > 0.9 ? 0 : 1, 0).addScaledVector(b, -(Math.abs(b.y) > 0.9 ? b.x : b.y));
+      x.normalize();
+    }
+  }
+  /** P, a pose of the new move, with the share `left` (1 to 0) of the old pose still in it. */
+  apply(P: Pose, left: number) {
+    readDirs(dO, P);
+    const low = lowest(P) + this.low * left;
+    for (let i = 0; i < BONES; i++) {
+      const o = OF(i), d = dO[i].applyAxisAngle(this.axis[i], this.angle[i] * left);
+      if (o >= 0) d.applyAxisAngle(this.axis[o], this.angle[o] * left);
+      d.applyAxisAngle(UP, -this.by * left);
+    }
+    build(P, dO, low);
+  }
 }

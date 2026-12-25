@@ -13,8 +13,8 @@ import { isDownbeat } from './titlemusic';
 const BEATS = beatsJson as Record<string, { beats: number[]; bpm: number; even?: boolean }>;
 /** Beats of the count-in before each move. */
 export const COUNT_IN = 4;
-/** The shortest rest between two repeats, in seconds of dance. */
-const MIN_REST = 0.15;
+/** The shortest rest between two repeats, in seconds of dance: he turns back to the first pose in it, and any less is a scramble. */
+const MIN_REST = 0.25;
 
 export interface Phase { kind: 'count' | 'dance' | 'rest' | 'done' }
 export interface FollowSim {
@@ -133,7 +133,7 @@ export function step(moves: Move[], s: FollowSim, dt: number, speed: number, emi
           if (s.mi + 1 >= moves.length) { s.kind = 'done'; s.t = L.t1; break; }
           // Before the next move's count-in, wait out the beat, so its first click comes one beat after the last.
           const b = loopBeats(m, L), wait = b.length ? (runsOn(m, L) ? b[0] - L.t0 : Math.max(0, lastGap(m, L) - (L.t1 - b[b.length - 1]))) / speed : 0;
-          if (wait > 0.02) Object.assign(s, { kind: 'rest', t: runsOn(m, L) ? L.t0 : L.t1, left: wait, restLen: wait, thenCount: true, seg: s.seg + 1 });
+          if (wait > 0.02) Object.assign(s, { kind: 'rest', t: L.t1, left: wait, restLen: wait, thenCount: true, seg: s.seg + 1 });
           else { const k = s.k, seg = s.seg; Object.assign(s, startAt(moves, s.mi + 1, speed, seg, 0), { k }); }
         } else if (runsOn(m, L)) { s.t = L.t0; s.n = 0; s.seg++; toBar(s); }
         else { const r = restFor(m, speed); Object.assign(s, { kind: 'rest', t: L.t1, left: r, restLen: r, thenCount: false, seg: s.seg + 1 }); }
