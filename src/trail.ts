@@ -35,7 +35,7 @@ void main(){
 }`;
 const GROUP_ID: Record<Group, number> = { core: 0, legs: 1, arms: 2 };
 
-interface Slot { idx: number | null; alpha: number; age: number; pos: T.BufferAttribute; nor: T.BufferAttribute; mesh: T.Mesh }
+interface Slot { idx: number | null; alpha: number; age: number; x: number; z: number; pos: T.BufferAttribute; nor: T.BufferAttribute; mesh: T.Mesh }
 export interface GhostStyle { base: number; rim: number; pow: number }
 
 /** A body the ghosts can be frozen from: its vertex count, its triangles over all its vertices, each vertex's group
@@ -93,6 +93,8 @@ class GhostBank {
   private depthMat = new T.ShaderMaterial({ uniforms: this.U, vertexShader: VS, fragmentShader: FS, colorWrite: false, side: T.DoubleSide });
   private scene = new T.Scene();
   protected slots: Slot[] = [];
+  /** Where the dancer stands now. Given one, a copy that comes well in front of the dancer fades, or it would hide the step. */
+  behind: T.Vector3 | null = null;
 
   /** poseAt puts the body into its pose at a given dance time. */
   constructor(private src: GhostSource, private poseAt: (t: number) => void, count: number) {
@@ -106,7 +108,7 @@ class GhostBank {
       const mesh = new T.Mesh(geo, this.mat);
       mesh.frustumCulled = false;
       this.scene.add(mesh);
-      this.slots.push({ idx: null, alpha: 0, age: 1, pos, nor, mesh });
+      this.slots.push({ idx: null, alpha: 0, age: 1, x: 0, z: 0, pos, nor, mesh });
     }
   }
 
@@ -118,6 +120,18 @@ class GhostBank {
     this.poseAt(t);
     this.src.bake(slot.pos.array as Float32Array, slot.nor.array as Float32Array);
     slot.pos.needsUpdate = true; slot.nor.needsUpdate = true;
+    if (!this.behind) return;
+    const p = slot.pos.array, n = p.length / 3;
+    let k = 0; slot.x = slot.z = 0;
+    for (let i = 0; i < n; i += 23, k++) { slot.x += p[i * 3]; slot.z += p[i * 3 + 2]; }
+    slot.x /= k; slot.z /= k;
+  }
+  /** How much of a copy to show, for where it stands: all of it level with the dancer or behind, nearly none a metre nearer to the camera. */
+  protected room(slot: Slot, cam: T.Camera) {
+    if (!this.behind) return 1;
+    const x = this.behind.x - cam.position.x, z = this.behind.z - cam.position.z, far = Math.hypot(x, z) || 1;
+    const u = Math.min(1, Math.max(0, (far - ((slot.x - cam.position.x) * x + (slot.z - cam.position.z) * z) / far - 0.25) / 0.75));
+    return 1 - 0.92 * u * u * (3 - 2 * u);
   }
 
   protected drawSlot(renderer: T.WebGLRenderer, cam: T.Camera, slot: Slot, color: T.Color, alpha: number, st: GhostStyle, only: Group | null) {
@@ -159,7 +173,7 @@ export class Trail extends GhostBank {
     this.c0.setHex(look.trail[0]); this.c1.setHex(look.trail[1]);
     for (const slot of this.drawList) {
       if (slot.alpha < 0.004) continue;
-      this.drawSlot(renderer, cam, slot, this.c.copy(this.c0).lerp(this.c1, slot.age), slot.alpha * G.peak, G, only);
+      this.drawSlot(renderer, cam, slot, this.c.copy(this.c0).lerp(this.c1, slot.age), slot.alpha * G.peak * this.room(slot, cam), G, only);
     }
   }
 }
@@ -202,6 +216,6 @@ export class KeyGhosts extends GhostBank {
     this.cp.setHex(look.pose); this.cn.setHex(look.next);
     const solid = { base: look.ghost.add ? 0.1 : 0.34, rim: look.poseRim ?? 0.5, pow: 1.6 }, outline = { base: 0.07, rim: 1, pow: 2.2 };
     const k = look.poseAlpha ?? 1;
-    for (const g of this.list) this.drawSlot(renderer, cam, g.slot, g.next ? this.cn : this.cp, g.next ? g.alpha : Math.min(1, g.alpha * k), g.next ? outline : solid, only);
+    for (const g of this.list) this.drawSlot(renderer, cam, g.slot, g.next ? this.cn : this.cp, (g.next ? g.alpha : Math.min(1, g.alpha * k)) * this.room(g.slot, cam), g.next ? outline : solid, only);
   }
 }

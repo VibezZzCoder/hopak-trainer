@@ -11,6 +11,7 @@ import beatsJson from './beats.json';
 import { isDownbeat } from './titlemusic';
 
 const BEATS = beatsJson as Record<string, { beats: number[]; bpm: number; even?: boolean }>;
+const beatsOf = (m: Move) => m.beats ?? BEATS[m.id];
 /** Beats of the count-in before each move. */
 export const COUNT_IN = 4;
 /** The shortest rest between two repeats, in seconds of dance: he turns back to the first pose in it, and any less is a scramble. */
@@ -46,13 +47,22 @@ export interface BeatEvent {
 
 /** A move's beats inside the loop that Follow along plays, in seconds of dance from the start of the move. */
 export function loopBeats(m: Move, L: LoopDef = m.loops[0]): number[] {
-  const b = BEATS[m.id]?.beats ?? [];
+  const b = beatsOf(m)?.beats ?? [];
   return b.filter(x => x >= L.t0 - 1e-6 && x < L.t1 - 1e-6);
 }
+/** How many beats have gone by at dance time t (from the start of the move, parts of a beat too), and how long the beat there lasts. */
+export function beatAt(m: Move, t: number): { at: number; len: number } {
+  const b = beatsOf(m)?.beats ?? [], P = beatOf(m);
+  if (b.length < 2) return { at: (t - (b[0] ?? 0)) / P, len: P };
+  let i = 0;
+  while (i < b.length - 2 && t >= b[i + 1]) i++;
+  const len = b[i + 1] - b[i];
+  return { at: i + (t - b[i]) / len, len };
+}
 /** The move's beat, in seconds of dance. */
-export function beatOf(m: Move): number { return 60 / (BEATS[m.id]?.bpm ?? 120); }
+export function beatOf(m: Move): number { return 60 / (beatsOf(m)?.bpm ?? 120); }
 /** A loop that plays on the spot and splits into whole beats runs straight on; any other rests at its end. */
-export const runsOn = (m: Move, L: LoopDef) => L.inPlace && !!BEATS[m.id]?.even;
+export const runsOn = (m: Move, L: LoopDef) => L.inPlace && !!beatsOf(m)?.even;
 
 /** How long to rest on the last pose before the next repeat, in real seconds, so its first beat comes on time. */
 export function restFor(m: Move, speed: number, L: LoopDef = m.loops[0]): number {

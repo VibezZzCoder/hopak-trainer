@@ -4,7 +4,7 @@
 // Source: https://github.com/VibezZzCoder/hopak-trainer
 // Free to use and share unchanged with the credits intact; no selling, rebranding or reuse. See LICENSE.
 import { Vector3 } from 'three';
-import type { Move, MoveData, Pose, V3, LoopDef } from './types';
+import type { Body, Move, MoveData, Pose, V3, LoopDef } from './types';
 import roznizhkaJson from './moves/roznizhka.json';
 import sideSplitSquatJson from './moves/side-split-squat.json';
 import turnOutJson from './moves/turn-out.json';
@@ -40,6 +40,8 @@ export const BODY = {
   thigh: 0.45, shin: 0.45, foot: 0.21, upper: 0.29, fore: 0.26, hand: 0.05,
   chest: 0.435, spine: 0.62, head: 0.19, hipHalf: 0.1, hipDrop: 0.02, shHalf: 0.2, shDrop: 0.035, toeH: 0.03,
 };
+/** The lengths of the body a pose is of: his, unless the pose brings its own (the women). */
+export const bodyOf = (P: Pose): Body => P.body ?? BODY;
 
 function V() { return new Vector3(); }
 export function makePose(): Pose {
@@ -1151,6 +1153,7 @@ export interface SampleOpts {
  *  loop taken out evenly, so that its end joins its start. */
 function travelOffset(m: Move, loop: LoopDef, t: number, out: Vector3) {
   const d = m.data, root = d.pose.root, n = d.frames - 1;
+  if (d.round) return out.set(d.round[0], 0, d.round[1]);       // she comes back to where she began by herself
   if (!loop.inPlace) {
     out.set((root[0][0] + root[n][0]) / 2, 0, (root[0][2] + root[n][2]) / 2);
     return out;
@@ -1197,14 +1200,16 @@ const NOD = 0.06, REACH = 0.87;
 export function seatHead(P: Pose) {
   const k = Math.max(-REACH, Math.min(REACH, P.headDir.dot(P.face)));
   P.headUp.copy(P.headDir).addScaledVector(P.face, -k).normalize();
-  P.head.copy(P.neck).addScaledVector(P.headDir, BODY.head - NOD).addScaledVector(P.headUp, NOD);
+  P.head.copy(P.neck).addScaledVector(P.headDir, bodyOf(P).head - NOD).addScaledVector(P.headUp, NOD);
 }
 
 const off = V(), dir = V();
 export function samplePose(m: Move, t: number, P: Pose, o: SampleOpts) {
-  const d = m.data, mx = o.mirror ? -1 : 1;
+  const d = m.data, mx = o.mirror ? -1 : 1, B = d.body ?? BODY;
+  P.body = d.body;
   if (o.close && o.loop.inPlace) meetOf(m, o.loop);
-  readCurves(d, t);
+  if (d.round) { const T = (d.frames - 1) / d.fps; if (t < 0 || t > T) readCurves(d, ((t % T) + T) % T); else readCurves(d, t); }
+  else readCurves(d, t);
   if (o.close && o.loop.inPlace) closeEnds(m, o.loop, t);
   travelOffset(m, o.loop, t, off);
 
@@ -1221,31 +1226,31 @@ export function samplePose(m: Move, t: number, P: Pose, o: SampleOpts) {
     P.hipAxis.set(P.hipAxis.x, -P.hipAxis.y, -P.hipAxis.z);     // right-to-left axis, seen in a mirror
     P.shAxis.set(P.shAxis.x, -P.shAxis.y, -P.shAxis.z);
   }
-  P.chest.copy(P.pel).addScaledVector(P.sd, BODY.chest);
-  P.neck.copy(P.pel).addScaledVector(P.sd, BODY.spine);
+  P.chest.copy(P.pel).addScaledVector(P.sd, B.chest);
+  P.neck.copy(P.pel).addScaledVector(P.sd, B.spine);
   seatHead(P);
 
   for (let s = 0; s < 2; s++) {
     const sx = s === 0 ? -1 : 1, q = P.side[s];
     const src = SIDE_AT + ((s === 0) !== o.mirror ? 0 : SIDE_N);
     const get = (k: number) => { from(dir, src + k * 3).normalize(); dir.x *= mx; return dir; };
-    q.hip.copy(P.pel).addScaledVector(P.hipAxis, sx * BODY.hipHalf); q.hip.y -= BODY.hipDrop;
-    q.kn.copy(q.hip).addScaledVector(get(3), BODY.thigh);
-    q.an.copy(q.kn).addScaledVector(get(4), BODY.shin);
-    q.to.copy(q.an).addScaledVector(get(5), BODY.foot);
-    if (q.to.y < BODY.toeH) {            // toes never sink into the floor
+    q.hip.copy(P.pel).addScaledVector(P.hipAxis, sx * B.hipHalf); q.hip.y -= B.hipDrop;
+    q.kn.copy(q.hip).addScaledVector(get(3), B.thigh);
+    q.an.copy(q.kn).addScaledVector(get(4), B.shin);
+    q.to.copy(q.an).addScaledVector(get(5), B.foot);
+    if (q.to.y < B.toeH) {            // toes never sink into the floor
       // Tip the foot up about the ankle, keeping its length and the way it points across the floor, until the
       // toe is at toe height. An ankle below toe height tips the toes up.
-      const dy = Math.max(-1, Math.min(1, (BODY.toeH - q.an.y) / BODY.foot));
+      const dy = Math.max(-1, Math.min(1, (B.toeH - q.an.y) / B.foot));
       a3.subVectors(q.to, q.an); a3.y = 0;
       const h = a3.length(), flat = Math.sqrt(1 - dy * dy);
       if (h > 1e-6) a3.multiplyScalar(flat / h); else a3.set(0, 0, flat);
       a3.y = dy;
-      q.to.copy(q.an).addScaledVector(a3, BODY.foot);
+      q.to.copy(q.an).addScaledVector(a3, B.foot);
     }
-    q.sh.copy(P.neck).addScaledVector(P.sd, -BODY.shDrop).addScaledVector(P.shAxis, sx * BODY.shHalf);
-    q.el.copy(q.sh).addScaledVector(get(0), BODY.upper);
-    q.ha.copy(q.el).addScaledVector(get(1), BODY.fore);
-    q.tip.copy(q.ha).addScaledVector(b3.copy(get(2)).lerp(a3.subVectors(q.ha, q.el).normalize(), 0.5).normalize(), BODY.hand);
+    q.sh.copy(P.neck).addScaledVector(P.sd, -B.shDrop).addScaledVector(P.shAxis, sx * B.shHalf);
+    q.el.copy(q.sh).addScaledVector(get(0), B.upper);
+    q.ha.copy(q.el).addScaledVector(get(1), B.fore);
+    q.tip.copy(q.ha).addScaledVector(b3.copy(get(2)).lerp(a3.subVectors(q.ha, q.el).normalize(), 0.5).normalize(), B.hand);
   }
 }

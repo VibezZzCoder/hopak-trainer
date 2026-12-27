@@ -26,10 +26,14 @@ down and follow.
 - **See how a move flows** with trails: afterimages, key poses left behind, ribbons drawn
   by the hands or feet, numbered footprints, and a preview of the next pose.
 - **Choose a look**: Moscow 1965 (a detailed dancer on the Lenin Hills terrace where the
-  film was shot, the default where the device can run it smoothly), the hopak costume,
+  film was shot, the default where the device can run it smoothly), the Fortress, the hopak costume,
   a plain mannequin, a blueprint or a spotlit stage.
+- **Learn the women's part too**: twelve moves, from a calm ribbon walk to a leap, danced by
+  Zlata or Kalyna. Pick Man or Woman on the title screen, or tap the face at the bottom left.
+- **Change the place**: the terrace, or a log fortress above the river, at sunset or at night by
+  the bonfires, where the two women dance behind him.
 - **Tell left from right** at a glance: the red boot is the dancer's left, the green boot
-  his right. Mirror the move if you learn better facing it.
+  the right. Mirror the move if you learn better facing it.
 - **Watch the original film** from the title screen (it plays in YouTube's own player).
 
 ## How accurate is it?
@@ -81,9 +85,9 @@ ensemble. The hopak itself is a traditional dance and belongs to everyone.
 
 Built with [three.js](https://threejs.org/) (MIT License) and the fonts Unbounded and
 Manrope (SIL Open Font License), which keep their own licences. The dancers, their costumes,
-the Moscow 1965 terrace and the title cartoon are the app's own art: drawn by its code, or
-made for it in Blender. The Moscow 1965 dancer's face starts from
-[MakeHuman](https://www.makehumancommunity.org/)'s public-domain (CC0) head.
+the Moscow 1965 terrace, the fortress and the title cartoon are the app's own art: drawn by its
+code, or made for it in Blender. The Moscow 1965 dancer's face and the two women start from
+[MakeHuman](https://www.makehumancommunity.org/)'s public-domain (CC0) figures.
 Full notices: [`NOTICE.md`](NOTICE.md).
 
 ## Running it yourself

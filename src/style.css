@@ -39,6 +39,18 @@
 }
 /* HD: the title sits over the sky, the city and the lamps, so a soft halo of the panel's colour keeps it readable */
 :root[data-look="hd"] #moveName,:root[data-look="hd"] .native{text-shadow:0 0 2px #F8F5EF,0 0 8px rgba(248,245,239,.85),0 0 18px rgba(248,245,239,.6)}
+:root[data-look="fort"]{
+  --bg:#F6EAD6; --panel:#FBF5EA; --ink:#1E1711; --muted:#5F5245; --line:#DDCDB5;
+  --accent:#A3122A; --accent-ink:#FFFFFF; --left:#C8102E; --right:#0F7B4A; color-scheme:light;
+}
+:root[data-look="fort"] .stage{background:#2A1812}
+/* the fortress: light letters over the dusk and the dark palisade, with a little shade behind them where the sun is */
+:root[data-look="fort"] .stage::before{content:"";position:absolute;z-index:1;inset:0 0 auto;height:190px;pointer-events:none;background:radial-gradient(min(100%,560px) 100% at 18% 0,rgba(38,14,4,.72),rgba(38,14,4,.55) 50%,transparent)}
+:root[data-look="fort"] .hud{z-index:2}
+:root[data-look="fort"] #moveName{color:#FFF1DA}
+:root[data-look="fort"] .ukName,:root[data-look="fort"] .translit{color:#FFE9CC}
+:root[data-look="fort"] .ukName:not(:empty){padding:4px 10px;margin-left:-2px;border-radius:9px;background:rgba(34,13,4,.62)}
+:root[data-look="fort"] #moveName,:root[data-look="fort"] .ukName{text-shadow:0 0 2px rgba(30,10,0,.9),0 1px 4px rgba(30,10,0,.95),0 0 12px rgba(30,10,0,.9)}
 :root[data-look="stage"]{
   --bg:#150F1C; --panel:#1F1729; --ink:#F6EDE0; --muted:#B09FB5; --line:#3A2C47;
   --accent:#FFB23E; --accent-ink:#2A1500; --left:#FF4F6E; --right:#3DDBD9; color-scheme:dark;
@@ -101,9 +113,65 @@ h1{margin:0;font-family:var(--display);font-weight:600;font-size:clamp(20px,5.4v
 .cue.hint{font-weight:500;color:var(--muted)}
 .meta{display:flex;justify-content:flex-end;align-items:center;gap:8px;font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 .tag{padding:1px 7px;border-radius:6px;font-weight:700;font-size:11px;background:var(--ink);color:var(--bg)}
-/* Moscow 1965 on its way: the tag and the look's button fill from the left as its files arrive */
-.hdTag{min-width:0;overflow:hidden;text-overflow:ellipsis;background:linear-gradient(90deg,var(--accent) var(--p,0%),var(--ink) var(--p,0%));transition:background .2s}
+/* A place on its way: the look's button fills from the left as its files arrive */
 .seg.looks .btn.loading{background:linear-gradient(90deg,color-mix(in srgb,var(--accent) 28%,transparent) var(--p,0%),transparent var(--p,0%));color:var(--ink);border-color:var(--accent)}
+/* The two places, a tap apart: small pictures just above the caption */
+.corner{position:absolute;z-index:2;display:flex;gap:8px;justify-content:flex-end;align-items:flex-end;bottom:calc(var(--strip-h,44px) + 20px);left:max(14px,env(safe-area-inset-left,0px));right:max(14px,env(safe-area-inset-right,0px));pointer-events:none}
+.places{display:flex;gap:8px;pointer-events:auto}
+.places[hidden],.corner[hidden]{display:none}
+.places button{position:relative;width:72px;height:54px;padding:0;border:2px solid rgba(255,250,240,.8);border-radius:12px;background:#6b5644 center/cover;cursor:pointer;overflow:hidden;
+  box-shadow:0 2px 8px rgba(20,8,0,.35);filter:saturate(.75) brightness(.85);transition:filter .2s}
+.places button:hover,.places button.loading{filter:none}
+.places button[aria-pressed="true"]{border-color:#FFB23E;filter:none;box-shadow:0 0 0 2px rgba(255,178,62,.5),0 2px 8px rgba(20,8,0,.35)}
+.places button:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.places span{position:absolute;left:0;right:0;bottom:0;padding:9px 2px 3px;background:linear-gradient(transparent,rgba(20,8,2,.85));color:#fff;font:700 11.5px/1.1 var(--text);text-align:center}
+/* the hour a second tap brings: the moon, or the sun */
+.places .hour{position:absolute;top:3px;right:3px;width:18px;height:18px;padding:2px;border-radius:50%;background:rgba(20,8,2,.72);color:#FFE3A8;fill:currentColor}
+.places button:not([aria-pressed="true"]) .hour,.places .loading .hour,.places .night .moon,.places button:not(.night) .sun{display:none}
+/* what has not arrived yet is dark, and clears from the left */
+.places button.loading::before{content:"";position:absolute;inset:0;background:linear-gradient(90deg,transparent var(--p,0%),rgba(20,8,2,.62) var(--p,0%))}
+/* who dances, on the left: one face, and a tap brings all three. The dancer's feet stay clear between the two corners */
+.who{position:relative;margin-right:auto}
+.who button{width:58px;background-position:50% 22%}
+.who .swap{position:absolute;top:2px;right:2px;width:20px;height:20px;padding:4px;box-sizing:border-box;border-radius:50%;background:rgba(20,8,2,.72);color:#FFE3A8}
+.who .loading .swap{display:none}
+.who #whoNow{border-color:rgba(255,250,240,.9);filter:none}
+.whoPick button{width:66px;height:62px;animation:whoIn .18s both}
+@keyframes whoIn{from{opacity:0;transform:translateY(6px)}}
+@media (max-width:359px){ .places{gap:6px} .places button{width:62px} .who button{width:50px} .whoPick button{width:62px} }
+
+/* ---------- What is loading: a card in the middle of the view ---------- */
+.load{position:absolute;inset:0;z-index:1;display:grid;place-items:center;padding:0 14px var(--sheet-h,0px);pointer-events:none;animation:loadIn .2s both}
+.load[hidden]{display:none}
+.load.dim{background:rgba(18,12,8,.5)}
+/* another dancer is coming: a picture of the place stands in until the new scene is ready */
+.load.full{background:linear-gradient(rgba(18,12,8,.5),rgba(18,12,8,.66)),var(--view,none) center/cover #2A1C12}
+.stage > .strip{z-index:1}
+.stage > .hud{z-index:2}
+[data-coming="dancer"] :is(.hud > .title,.hud > .native,.hud > .note,.strip,.countIn,.nextUp){visibility:hidden}
+.loadCard{box-sizing:border-box;display:flex;align-items:center;gap:12px;width:min(100%,292px);padding:11px 14px 12px 11px;border-radius:16px;background:var(--panel);color:var(--ink);box-shadow:0 8px 30px rgba(10,5,0,.34)}
+.loadPic{flex:none;width:58px;height:58px;border-radius:12px;background:#6b5644 50% 25%/cover}
+.loadPic[hidden]{display:none}
+.loadCard p{flex:1;min-width:0;margin:0;display:grid;gap:3px}
+.loadCard b{font-size:16px;line-height:1.2}
+.loadCard span{font-size:13px;line-height:1.3;color:var(--muted);font-variant-numeric:tabular-nums}
+.loadCard .btn{flex:none;pointer-events:auto;padding:0 13px}
+.loadBar{position:relative;display:block;height:7px;margin-top:4px;border-radius:7px;overflow:hidden;background:color-mix(in srgb,currentColor 16%,transparent)}
+.loadBar[hidden]{display:none}
+.loadBar i{position:absolute;inset:0;border-radius:7px;background:var(--accent);transform-origin:0 50%;transform:scaleX(var(--share,0));transition:transform .25s linear}
+/* how long is not known: a bar that runs to and fro. It moves by transform alone, so it keeps moving while the page works */
+.loadBar.busy i{transition:none;width:38%;animation:loadRun 1.15s ease-in-out infinite alternate;will-change:transform}
+@keyframes loadRun{from{transform:translateX(0)}to{transform:translateX(164%)}}
+@keyframes loadIn{from{opacity:0}}
+/* the very first moments, before the title is there */
+.boot{position:fixed;inset:0;z-index:60;display:grid;align-content:center;justify-items:center;gap:14px;background:linear-gradient(#2F8FDC,#8CCBF3);color:#1B1612;font:700 16px/1.3 var(--text)}
+.boot b{font:900 clamp(40px,13vw,96px)/1 var(--display);letter-spacing:.02em;color:#FFF6DC;text-shadow:.03em 0 0 #1B1612,-.03em 0 0 #1B1612,0 .03em 0 #1B1612,0 -.03em 0 #1B1612,.022em .022em 0 #1B1612,-.022em .022em 0 #1B1612,.022em -.022em 0 #1B1612,-.022em -.022em 0 #1B1612,.05em .09em 0 #D0142F}
+.boot .loadBar{width:min(220px,60vw);height:9px;background:rgba(27,22,18,.28)}
+.boot .loadBar i{background:#D0142F}
+@media (prefers-reduced-motion:reduce){ .load,.whoPick button{animation:none} .loadBar.busy i{width:100%;animation:none;transform:none;opacity:.55} }
+.fortRow{margin-top:8px}
+/* Her steps: only the two places have the women in them, and the 1965 camera never saw them */
+[data-list="hers"] :is(#look-folk,#look-studio,#look-blueprint,#look-stage,#view-film,#fortWomen){display:none}
 .legend{display:inline-flex;align-items:center;gap:4px;font-size:12px;font-weight:700;color:var(--muted)}
 .legend.mini{gap:3px;font-size:11px}
 .dot{width:10px;height:10px;border-radius:50%;display:inline-block}
@@ -152,7 +220,7 @@ h1{margin:0;font-family:var(--display);font-weight:600;font-size:clamp(20px,5.4v
 /* ---------- The list of moves (drops from the top, covers the window) ---------- */
 .sheet{position:fixed;inset:0;z-index:20;display:grid;grid-template-rows:minmax(0,auto);align-items:start;justify-items:stretch;
   background:color-mix(in srgb,var(--ink) 38%,transparent)}
-.sheetCard{background:var(--panel);border-radius:0 0 16px 16px;max-height:calc(100vh - 40px);max-height:calc(100dvh - 40px);min-height:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;
+.sheetCard{background:var(--panel);border-radius:0 0 16px 16px;max-height:calc(100vh - 40px);max-height:calc(100dvh - 40px);min-height:0;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;
   padding-top:max(10px,env(safe-area-inset-top,0px));padding-bottom:12px;
   padding-left:max(12px,env(safe-area-inset-left,0px));padding-right:max(12px,env(safe-area-inset-right,0px));
   box-shadow:0 8px 30px color-mix(in srgb,#000 22%,transparent)}
@@ -172,6 +240,13 @@ h1{margin:0;font-family:var(--display);font-weight:600;font-size:clamp(20px,5.4v
 .chip{display:inline-block;padding:0 6px;border-radius:5px;font-size:11px;font-weight:700;line-height:17px;margin-right:4px;vertical-align:1px}
 .chip.est{border:1px dashed var(--left);color:var(--left)}
 .chip.grp{background:color-mix(in srgb,var(--ink) 10%,transparent);color:var(--ink)}
+.tabs{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:10px;padding:4px;border-radius:12px;background:color-mix(in srgb,var(--ink) 8%,transparent)}
+.tabs .btn{min-height:42px;border-color:transparent;background:transparent;font-weight:700;gap:7px;justify-content:center}
+.tabs .btn[aria-selected="true"]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.tabs .btn > span{white-space:nowrap}
+@media (max-width:374px){ .tabs .face{display:none} }
+.tabs .face{flex:none;width:26px;height:26px;border-radius:50%;background:#6b5644 50% 22%/150%}
+.tabs .count{font-style:normal;font-variant-numeric:tabular-nums;font-size:12px;opacity:.85}
 .sheetNote{margin:10px 0 0;font-size:12.5px;line-height:1.45;color:var(--muted)}
 
 /* ---------- Controls ---------- */
@@ -430,7 +505,8 @@ h1{margin:0;font-family:var(--display);font-weight:600;font-size:clamp(20px,5.4v
   .ttCredit{padding:6px 10px 8px;gap:5px;border-radius:14px}
   .chipLink{min-height:40px;padding:0 10px}
 }
-@media (min-aspect-ratio:5/4) and (max-height:380px){ .ttTag{display:none} }
+@media (min-aspect-ratio:5/4) and (max-height:410px){ .ttTag{display:none} }
+@media (min-aspect-ratio:5/4) and (max-height:340px){ .ttLogo{font-size:clamp(38px,min(8vw,19vh),150px)} .ttFoot{gap:8px} .ttStart{min-height:44px} }
 /* Short upright windows (a small phone inside a viewer). */
 @media (max-aspect-ratio:5/4) and (max-height:640px){
   .ttTag{margin-top:8px}
@@ -463,13 +539,33 @@ h1{margin:0;font-family:var(--display);font-weight:600;font-size:clamp(20px,5.4v
   .chipLink{padding:0 9px;font-size:12.5px;gap:5px}
 }
 
+/* Who dances: two faces in one pill just above Start, the chosen one lit */
+.ttWho{display:inline-flex;gap:3px;padding:4px;border:2.5px solid var(--t-ink);border-radius:999px;background:var(--t-cream);box-shadow:0 4px 0 var(--t-ink);animation:ttRise .5s .66s cubic-bezier(.2,1.4,.4,1) both}
+.ttWho button{appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;gap:8px;min-height:46px;padding:0 17px 0 4px;border:0;border-radius:999px;background:transparent;color:#5E5243;font:600 14.5px/1 var(--display);cursor:pointer;-webkit-tap-highlight-color:transparent}
+.ttWho i{width:38px;height:38px;border-radius:50%;background:#6b5644 50% 22%/150%;filter:saturate(.7)}
+.ttWho button[aria-pressed="true"]{background:var(--t-gold);color:var(--t-ink)}
+.ttWho button[aria-pressed="true"] i{filter:none;box-shadow:0 0 0 2px var(--t-ink)}
+.ttWho button:focus-visible{outline:3px solid var(--t-red);outline-offset:1px}
+@media (prefers-reduced-motion:reduce){ .ttWho{animation:none} }
+/* a phone on its side: only the two faces, beside Start */
+@media (min-aspect-ratio:5/4) and (max-height:480px){
+  .ttFoot{display:flex;flex-wrap:wrap;justify-content:center;align-items:center;gap:10px 8px}
+  .ttWho{padding:2px} .ttWho button{min-height:44px;padding:0 3px} .ttWho span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .ttStart{padding:0 17px 0 15px;font-size:15px}
+  .ttMore{flex:1 0 100%}
+}
+@media (min-aspect-ratio:5/4) and (max-height:480px) and (max-width:780px){ .ttStart{padding:0 12px 0 10px;font-size:14px;gap:7px;border-width:2.5px} }
 /* The way into the film, under Start: a smaller cream button, so Start stays the first thing to press. */
+.ttMore{display:flex;flex-wrap:wrap;justify-content:center;gap:10px}
+/* side by side where there is little room: the film's button says less there */
+@media (max-width:520px),(max-height:520px){ .ttLong{display:none} .ttMore{flex-wrap:nowrap} }
 .ttFilm{appearance:none;-webkit-appearance:none;display:inline-flex;align-items:center;gap:9px;min-height:46px;padding:0 20px 0 16px;border:2.5px solid var(--t-ink);border-radius:999px;
   background:var(--t-cream);color:var(--t-ink);font:600 clamp(13.5px,3.9vw,15.5px)/1 var(--display);letter-spacing:.01em;cursor:pointer;box-shadow:0 4px 0 var(--t-ink);white-space:nowrap;
   animation:ttRise .5s .78s cubic-bezier(.2,1.4,.4,1) both;transition:transform .08s,box-shadow .08s}
 .ttFilm svg{width:20px;height:16px;flex:none;color:var(--t-red)}
 .ttFilm:active{transform:translateY(3px);box-shadow:0 1px 0 var(--t-ink)}
 .ttFilm:focus-visible{outline:3px solid var(--t-gold);outline-offset:3px}
+@media (max-width:350px){ .ttMore{gap:7px} .ttFilm{padding:0 13px 0 11px;font-size:14px;gap:7px} }
 @media (hover:hover){ .ttFilm:hover{background:var(--t-gold)} }
 .filmBtn{justify-content:flex-start;gap:9px;padding:0 12px}
 .filmBtn svg{width:20px;height:16px}

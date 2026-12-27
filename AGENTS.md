@@ -15,7 +15,7 @@ allow that. It forbids:
 - sharing a changed, renamed or rebranded copy of the app;
 - reusing its code, its title art, its pictures, its text or its motion data (`src/moves/`) in other work;
 - taking out any part of it to share on its own, such as the Moscow 1965 dancer and setting
-  (`src/hd/assets/`, `src/hd/rig.json`);
+  (`src/hd/assets/`, `src/hd/rig.json`) or the fortress and its two women (`src/fort/assets/`);
 - removing or changing the credits, the copyright notices, `LICENSE` or `NOTICE.md`;
 - presenting any of it as the work of anyone other than Edwin RodMen;
 - selling it or putting it behind a paywall or ads.

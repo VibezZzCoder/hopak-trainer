@@ -9,7 +9,7 @@
 // Blending one pose into another with every limb keeping its length: the title's changes of step, and the
 // viewer's loop seams, where the end of a repeat runs into the start of the next.
 import { Vector3 } from 'three';
-import { BODY, seatHead } from './moves';
+import { bodyOf, seatHead } from './moves';
 import type { Pose } from './types';
 
 export const sideKeys = ['sh', 'el', 'ha', 'tip', 'hip', 'kn', 'an', 'to'] as const;
@@ -17,6 +17,7 @@ export function copyPose(out: Pose, p: Pose) {
   const o = out as unknown as Record<string, Vector3>, a = p as unknown as Record<string, Vector3>;
   for (const key of ['pel', 'sd', 'chest', 'neck', 'head', 'headDir', 'headUp', 'face', 'hipAxis', 'shAxis']) o[key].copy(a[key]);
   for (let s = 0; s < 2; s++) for (const key of sideKeys) out.side[s][key].copy(p.side[s][key]);
+  out.body = p.body;
 }
 /** The pose on the straight line through poses a and b, u of the way from a to b (less than none: before a). */
 export function extendPose(out: Pose, a: Pose, b: Pose, u: number) {
@@ -36,6 +37,7 @@ const td = new Vector3();
 /** A foot never folds up against its own shin: for the frame or two where a traced foot does, the ankle is opened
  *  again, toward the front of the shin (where the knee points), smoothly, so the foot never flips from side to side. */
 function tidyFeet(P: Pose) {
+  const BODY = bodyOf(P);
   for (const q of P.side) {
     ta.subVectors(q.kn, q.an).normalize(); tb.subVectors(q.to, q.an).normalize();
     const c = ta.dot(tb);
@@ -75,6 +77,7 @@ function readDirs(d: Vector3[], P: Pose) {
 }
 /** Builds the body around the hips from the way its bones point, and sets it down so that its lowest foot is at `low`. */
 function build(out: Pose, d: Vector3[], low: number) {
+  const BODY = bodyOf(out);
   out.sd.copy(d[0]); out.headDir.copy(d[1]); out.face.copy(d[2]); out.hipAxis.copy(d[3]); out.shAxis.copy(d[4]);
   out.chest.copy(out.pel).addScaledVector(out.sd, BODY.chest);
   out.neck.copy(out.pel).addScaledVector(out.sd, BODY.spine);
@@ -101,6 +104,7 @@ const dA = dirs(), dB = dirs(), dO = dirs();
 export function blendPose(out: Pose, A: Pose, B: Pose, k: number) {
   readDirs(dA, A); readDirs(dB, B);
   const low = lowest(A) + (lowest(B) - lowest(A)) * k;
+  out.body = B.body;
   out.pel.lerpVectors(A.pel, B.pel, k);
   for (let i = 0; i < BONES; i++) mixDir(dO[i], dA[i], dB[i], k);
   build(out, dO, low);

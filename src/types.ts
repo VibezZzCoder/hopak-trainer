@@ -9,6 +9,10 @@ export type V3 = number[];
 
 export interface SideTrack { upper: V3[]; fore: V3[]; hand: V3[]; thigh: V3[]; shin: V3[]; foot: V3[] }
 
+/** The lengths of a body, in metres: limbs, how far up the spine chest and neck are, half the width of hips and shoulders. */
+export interface Body { thigh: number; shin: number; foot: number; upper: number; fore: number; hand: number; chest: number; spine: number; head: number;
+  hipHalf: number; hipDrop: number; shHalf: number; shDrop: number; toeH: number }
+
 /** One captured move, as written by capture/solve.py. Directions are unit vectors in a fixed room:
  *  x to the viewer's right, y up, z toward the film camera. Lengths are in mannequin metres. */
 export interface MoveData {
@@ -22,6 +26,10 @@ export interface MoveData {
   source: { t0: number; t1: number };
   pose: { root: V3[]; hipAxis: V3[]; spine: V3[]; shAxis: V3[]; head: V3[]; face: V3[]; r: SideTrack; l: SideTrack };
   contact: { l: number[]; r: number[] };
+  /** For a dancer with other lengths than his (the women). */
+  body?: Body;
+  /** For a dance whose end is its start: it goes round and round, about this place on the floor (x, z). */
+  round?: [number, number];
   film: { focal_px: number; width: number; height: number; pos: V3[]; tilt: number[]; pan: number[]; zoom?: number[] };
 }
 
@@ -51,6 +59,8 @@ export interface Move {
   duration: number;
   loops: LoopDef[];
   keys: KeyPos[];
+  /** Where the beats fall, in seconds from its start, for a move that is not in beats.json (the women's steps). */
+  beats?: { beats: number[]; bpm: number; even?: boolean };
 }
 
 export interface SideJoints { sh: Vector3; el: Vector3; ha: Vector3; tip: Vector3; hip: Vector3; kn: Vector3; an: Vector3; to: Vector3 }
@@ -62,6 +72,8 @@ export interface Pose {
   headUp: Vector3;
   hipAxis: Vector3; shAxis: Vector3;
   side: [SideJoints, SideJoints];          // [dancer's right, dancer's left]
+  /** The dancer's own lengths, where they are not his. */
+  body?: Body;
   camPos: Vector3; camTilt: number; camPan: number; camZoom: number;
   /** HD look only: how the arms, legs and feet are turned about their own lines, read from the whole move (src/hd/roll.ts, src/main.ts rollAt). */
   rolls?: Vector3[];

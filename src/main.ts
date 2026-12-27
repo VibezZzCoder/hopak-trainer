@@ -28,6 +28,17 @@ import lawnUrl from './hd/assets/lawn.webp?url';
 import foliageUrl from './hd/assets/foliage.webp?url';
 import signsUrl from './hd/assets/signs.webp?url';
 import { HDSetting } from './hd/setting';
+import fortressUrl from './fort/assets/fortress.pack?url';
+import nightUrl from './fort/assets/night.pack?url';
+import zlataUrl from './fort/assets/zlata.pack?url';
+import kalynaUrl from './fort/assets/kalyna.pack?url';
+import zlataStepsUrl from './fort/assets/zlata-steps.pack?url';
+import kalynaStepsUrl from './fort/assets/kalyna-steps.pack?url';
+import { Fort, softPatch } from './fort/fort';
+import { Pack } from './fort/pack';
+import { HER_COUNT, STEPS, WOMEN, herMoves, type StepsMeta, type Who } from './fort/steps';
+import { MOSCOW_VIEW, FORTRESS_VIEW, NIGHT_VIEW, FACES } from './fort/thumbs';
+import { Woman, type WomanMeta } from './fort/woman';
 import { Ribbons, Footprints, buildTracks, type Tracks, type RibbonPart } from './paths';
 import { MOVES, TOTAL_MOVES, endsApart, makePose, samplePose } from './moves';
 import { blendTurning, Carry, copyPose, extendPose, mixDir, shiftPose, turnBetween } from './blend';
@@ -42,6 +53,9 @@ const stage = $('stage'), canvas = $<HTMLCanvasElement>('view');
 type TrailKind = 'after' | 'poses' | 'ribbons' | 'prints' | 'next';
 const TRAIL_KINDS: TrailKind[] = ['after', 'poses', 'ribbons', 'prints', 'next'];
 const RIBBON_PARTS: RibbonPart[] = ['hands', 'feet', 'head', 'hips'];
+/** The looks that are places, with the Blender-made dancer in them. */
+type PlaceLook = 'hd' | 'fort';
+const isPlace = (k: LookId): k is PlaceLook => k === 'hd' || k === 'fort';
 
 function start() {
   let renderer: T.WebGLRenderer;
@@ -54,21 +68,31 @@ function start() {
 
   // ---------- State ----------
   const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-  // The look shown is state.look. Moscow 1965 ('hd') is shown only once its files have loaded: until then wantHD says
-  // it is on its way and Costume (or the look shown before) stands in. lookPicked: the person chose a look themselves,
+  // The look shown is state.look. The two places, Moscow 1965 ('hd') and the Fortress ('fort'), are shown only once their
+  // files have loaded: until then `wanted` names the one on its way and Costume (or the look shown before) stands in. lookPicked: the person chose a look themselves,
   // so it is kept between visits and never swapped for them. hdSlowHere: Moscow 1965 ran too slowly on this device
   // before, so it is not chosen for the person again.
-  let wantHD = false, lookPicked = false, hdSlowHere = false;
+  let wanted: PlaceLook | null = null, lookPicked = false, hdSlowHere = false;
   const state = {
     look: 'folk' as LookId, playing: !reduce, speed: 1, highlight: null as Group | null, mirror: false,
     move: MOVES[0] as Move, loop: MOVES[0].loops[0] as LoopDef, t: 0, hold: 0, film: false, touched: false,
     // Follow along: every move in order, each repeated a few times, for dancing the whole thing as a workout.
+    // The Fortress: at sunset or by night, and with the two women dancing behind him or not.
+    night: false, company: true,
     follow: false, reps: 0, repTarget: 2, workout: 0, fs: null as FL.FollowSim | null,
     // Trails: each kind has its own switch. Ribbons are drawn for the chosen parts of the body only.
     // Afterimages start off (a first-time viewer reads the figure more easily without them); key poses start on.
     trails: { after: false, poses: true, ribbons: false, prints: true, next: false } as Record<TrailKind, boolean>,
     parts: { hands: true, feet: true, head: false, hips: false } as Record<RibbonPart, boolean>,
   };
+  // The women's moves (src/fort/steps.ts): their own list. One of them stands in his place, on the terrace or in the fortress, and
+  // shows it. `wanted` is what is on its way until its files have loaded; `last` the step to come back to; `his` what he goes back to.
+  const hers = {
+    on: false, who: 'zlata' as Who, place: 'fort' as PlaceLook, moves: [] as Move[], last: STEPS[0].id,
+    wanted: null as { step: string; who: Who; place: PlaceLook } | null, his: { move: MOVES[0] as Move, look: 'folk' as LookId, wanted: null as PlaceLook | null },
+  };
+  /** The list being danced: the men's moves or the women's. */
+  const list = () => hers.on ? hers.moves : MOVES;
   try {
     // Moscow 1965 became the default look in build 54 (Costume in build 30): everyone gets it once, then a look the
     // person picks themselves is kept. Until Moscow 1965 has loaded, Costume shows (see loadHD).
@@ -76,10 +100,14 @@ function start() {
     if (localStorage.getItem('hopak-look-v') !== '3') localStorage.removeItem('hopak-look');
     else if (saved && Object.prototype.hasOwnProperty.call(LOOKS, saved)) {
       lookPicked = true;
-      if (saved === 'hd') wantHD = true; else state.look = saved;
+      if (isPlace(saved)) wanted = saved; else state.look = saved;
     }
     localStorage.setItem('hopak-look-v', '3');
     hdSlowHere = localStorage.getItem('hopak-hd-slow') === '1';
+    state.night = localStorage.getItem('hopak-night') === '1';
+    state.company = localStorage.getItem('hopak-alone') !== '1';
+    if (localStorage.getItem('hopak-her-place') === 'hd') hers.place = 'hd';
+    if (localStorage.getItem('hopak-who') === 'kalyna') hers.who = 'kalyna';
     const tr = JSON.parse(localStorage.getItem('hopak-trails') || 'null');
     // Build 46 changed the defaults (afterimages off, key poses on): everyone sees them once, then their own choice is kept.
     const trNew = localStorage.getItem('hopak-trails-v') !== '2';
@@ -149,7 +177,7 @@ function start() {
   }
   const sampleOpts = () => ({ mirror: state.mirror, loop: state.loop, close: closes(state.loop) });
   /** A loop with too little of the dance before it to lead into it, whose two ends are not far apart, is closed as it is read. */
-  const closes = (L: LoopDef) => L.inPlace && L.t0 < 0.3 && endsApart(state.move, L) < 1.1;
+  const closes = (L: LoopDef) => state.move.data.round ? L.inPlace && L.t1 - L.t0 > state.move.duration - 1e-6 : L.inPlace && L.t0 < 0.3 && endsApart(state.move, L) < 1.1;
   // Loop seams. The last pose of a repeat and the first pose of the next are never quite the same, and a snap
   // between them reads as a glitch. So just before a repeat starts again the body turns toward its first pose:
   // a loop that runs straight on blends into the moments before its start (so the motion carries on), and a
@@ -197,7 +225,7 @@ function start() {
     const w = seamWidth(L), into = state.t - (L.t1 - w);
     if (into <= 0) return null;
     const before = L.t0 - (L.t1 - state.t);
-    return { k: smooth(into / w), tb: before >= 0 ? before : L.t0, kLag: smooth((into - HD_LAG) / w), tLag: (before >= 0 ? before : L.t0) - HD_LAG, inPlace: false };
+    return { k: smooth(into / w), tb: before >= 0 || state.move.data.round ? before : L.t0, kLag: smooth((into - HD_LAG) / w), tLag: (before >= 0 ? before : L.t0) - HD_LAG, inPlace: false };
   }
   /** Dance seconds a straight-on loop takes to turn its end into its start: longer when the two are far apart,
    *  so no joint moves faster across the seam than it does in the dance itself. */
@@ -253,23 +281,24 @@ function start() {
   const CARRY = 0.5;       // seconds on the clock
   const from = makePose(), fromLag = makePose(), fromRolls = sixDirs();
   const carried = new Carry(), carriedLag = new Carry();
-  let carry = 0, fromPart = 0, fromArms = 0, fromSweep: [number, number] = [0, 0];
+  let carry = 0, carryLeft = 0, fromPart = 0, fromArms = 0, fromSweep: [number, number] = [0, 0];
   const mixSweep = (a: [number, number], b: [number, number], k: number) => { a[0] += (b[0] - a[0]) * k; a[1] += (b[1] - a[1]) * k; };
   function carryOn() {
     carry = 0;
     if (!state.playing || !drawnSig || title.isOpen()) return;
-    copyPose(from, cur); copyPose(fromLag, curLag);
+    copyPose(from, cur); copyPose(fromLag, curLag); her()?.keep();
     if (cur.rolls) for (let i = 0; i < ROLLS; i++) fromRolls[i].copy(cur.rolls[i]).normalize();
     fromPart = cur.part ?? 0; fromArms = cur.arms ?? 0; fromSweep = cur.sweep ?? [0, 0];
     carry = CARRY + 1;      // (more than CARRY: not begun)
   }
   function blendCarry(P: Pose, dt: number, lag?: Pose) {
+    carryLeft = 0;
     if (carry <= 0) return;
     if (!seamOn) { carry = 0; return; }
     if (carry > CARRY) { carry = CARRY; carried.start(from, P); if (lag) carriedLag.start(fromLag, lag); }
     carry -= Math.min(dt, 0.05);
     if (carry <= 0) return;
-    const left = 1 - smooth(1 - carry / CARRY);
+    const left = carryLeft = 1 - smooth(1 - carry / CARRY);
     carried.apply(P, left);
     if (P.rolls) mixRolls(P.rolls, fromRolls, P.rolls, 1 - left);
     if (P.part !== undefined) P.part += (fromPart - P.part) * left;
@@ -280,9 +309,10 @@ function start() {
   const poseAt = (t: number) => { t = loopTime(t); samplePose(state.move, t, ghostPose, sampleOpts()); lagSample(t - HD_LAG, ghostLag); figure.apply(ghostPose, ghostLag); };
   const figureSource = new FigureSource(figure);
   const trail = new Trail(figureSource, poseAt), keyGhosts = new KeyGhosts(figureSource, poseAt);
-  // The HD look's dancer (src/hd), loaded the first time that look is picked. Until it is ready the mannequin stands in.
-  let hd: HDDancer | null = null, hdLoading = false, hdTrail: Trail | null = null, hdKeys: KeyGhosts | null = null;
-  let hdSet: HDSetting | null = null;
+  // The HD dancer (src/hd) and the two places he dances in, each loaded the first time a look needs it. Until they are
+  // ready the mannequin stands in.
+  let hd: HDDancer | null = null, hdTrail: Trail | null = null, hdKeys: KeyGhosts | null = null;
+  let hdSet: HDSetting | null = null, fort: Fort | null = null;
   // HD also needs how each limb is turned about its own line, read from the whole move at once (roll.ts) the first time
   // the move is danced. A loop that is closed as it is read has its two ends drawn together here too.
   const rollPose = makePose(), rollSets = new Map<string, Float32Array>();
@@ -357,7 +387,22 @@ function start() {
   // Each repeat asks for the same frozen poses. Share them between HD trails and
   // key poses, bounded even for a long capture. The live dancer is always posed afresh.
   const frozenHD = new Map<number, { pos: Float32Array; nor: Float32Array }>();
-  const hdOn = () => state.look === 'hd' && hd !== null;
+  // The women: each is loaded once, for the fortress or for her steps, and her steps when that list is first opened.
+  const women: Partial<Record<Who, Woman>> = {}, womenOnTheWay: Partial<Record<Who, Promise<Woman>>> = {}, stepsOnTheWay: Partial<Record<Who, Promise<void>>> = {};
+  const herLists: Partial<Record<Who, { moves: Move[]; trail: Trail; keys: KeyGhosts }>> = {};
+  const WOMAN_FILES: Record<Who, [string, string]> = { zlata: [zlataUrl, zlataStepsUrl], kalyna: [kalynaUrl, kalynaStepsUrl] };
+  /** The woman who shows her steps now, in his place. */
+  const her = () => hers.on ? women[hers.who]! : null;
+  const stepId = (m = state.move) => m.id.slice(m.id.indexOf(':') + 1);
+  const herPatch = softPatch(0x10131A);      // the shade under her on the terrace (the fortress lays its own)
+  herPatch.visible = false; scene.add(herPatch);
+  const placeReady = (k: PlaceLook) => (k === 'hd' ? hdSet : fort) !== null;
+  /** The place's files are here, and the dancer's. */
+  const ready = (k: PlaceLook) => (hers.on || hd !== null) && placeReady(k);
+  const hdOn = () => isPlace(state.look) && ready(state.look);
+  /** The place being danced in, or on its way there. */
+  const placeNow = () => hers.wanted?.place ?? (hers.on ? state.look : wanted ?? state.look);
+  const inFort = () => state.look === 'fort' && hdOn();
   // Moscow 1965 is chosen for the person (they picked no look) unless this device looks too weak for it: data saver
   // or a 2G connection, under 4 GB of memory (where the browser says), or a graphics chip that cannot hold the
   // 8192-pixel-wide view of the city. It also gives way if it ran too slowly here before (see checkSpeed).
@@ -367,48 +412,76 @@ function start() {
     if ((nav.deviceMemory ?? 8) < 4) return false;
     return renderer.capabilities.maxTextureSize >= 8192;
   }
-  // While Moscow 1965 loads, the button, the note under the looks and a tag at the foot of the view say how far it
-  // has come; Costume (or the look shown before) stays until it is ready, then the view switches over.
-  let hdShare = 0, hdFailed = false, hdTagTimer = 0;
-  function showHDProgress() {
-    const btn = $('look-hd'), tag = $('hdTag'), note = $('lookNote');
-    const loading = wantHD && !hd && hdLoading;
-    btn.classList.toggle('loading', loading);
-    btn.setAttribute('aria-busy', String(loading));
-    if (loading) {
-      const share = meterShare();
-      if (share >= 0) hdShare = Math.max(hdShare, share);       // never runs backward as more files report their size
-      const pct = Math.round(hdShare * 100);
-      const preparing = share < 0 || meter.done >= meter.files;
-      const words = preparing ? 'Getting Moscow 1965 ready.' : `Loading Moscow 1965: ${pct}%.`;
-      btn.style.setProperty('--p', (preparing ? 100 : pct) + '%');
-      tag.textContent = preparing ? 'Moscow 1965: getting ready…' : `Moscow 1965: ${pct}%`;
-      tag.style.setProperty('--p', (preparing ? 100 : pct) + '%');
-      tag.hidden = false;
-      note.textContent = `${words} ${LOOK_NAMES[state.look]} shows until it is ready.`;
-      clearTimeout(hdTagTimer);
+  // While a place or a dancer loads, a card in the middle of the view says what is coming and how far it is, and the
+  // buttons fill up. What was asked for dims the view, and another dancer covers it with a picture of the place, so nobody
+  // takes the old scene for the new one. What loads by itself when the page opens leaves the view clear: Costume can be
+  // danced with meanwhile.
+  const loading = { hd: false, fort: false };
+  let hdShare = 0, failed: PlaceLook | null = null, askedPlace = false, nightComing = false, early = 0, loadTimer = 0, loadTurn = 0, tryAgain: (() => void) | null = null;
+  const nameOf = (who: Who) => WOMEN.find(q => q.id === who)!.name;
+  const viewOf = (k: PlaceLook) => k === 'hd' ? MOSCOW_VIEW : state.night ? NIGHT_VIEW : FORTRESS_VIEW;
+  const placeComing = () => { const w = hers.wanted; return w ? (placeReady(w.place) ? null : w.place) : wanted && !ready(wanted) && loading[wanted] ? wanted : null; };
+  const isLoading = () => !!hers.wanted || nightComing || placeComing() !== null;
+  /** A new round of files: the meter starts again, unless some are still on their way. */
+  function newRound() {
+    if (!loading.hd && !loading.fort && !hers.wanted && !nightComing && !early) Object.assign(meter, { got: 0, sized: 0, files: 0, known: 0, done: 0 });
+    hdShare = 0;
+  }
+  function showCard(mode: '' | 'dim' | 'full', name: string, sub: string, pic: string, bar: number | null, retry: (() => void) | null = null) {
+    const box = $('load');
+    box.className = 'load ' + mode; box.hidden = false;
+    if (mode === 'full') app.dataset.coming = 'dancer'; else delete app.dataset.coming;
+    $('loadName').textContent = name; $('loadSub').textContent = sub;
+    if (box.dataset.pic !== pic) { box.dataset.pic = pic; $('loadPic').style.backgroundImage = pic ? `url(${pic})` : ''; }
+    $('loadPic').hidden = !pic;
+    $('loadBar').hidden = bar === null; $('loadBar').classList.toggle('busy', bar !== null && bar < 0);
+    $('loadBar').style.setProperty('--share', String(Math.max(0, bar ?? 0)));
+    $('loadRetry').hidden = !retry; tryAgain = retry;
+    clearTimeout(loadTimer); loadTurn++;
+  }
+  function hideCard() { $('load').hidden = true; delete app.dataset.coming; tryAgain = null; }
+  /** The card goes once the new scene has really been drawn: its first picture takes a moment longer than the rest. */
+  function loaded() {
+    const n = ++loadTurn;
+    requestAnimationFrame(() => requestAnimationFrame(() => { if (n === loadTurn && !isLoading()) hideCard(); }));
+  }
+  /** Lets the card show before the work starts, which can hold the page up for a moment. */
+  const painted = () => new Promise<void>(done => { requestAnimationFrame(() => setTimeout(done, 0)); setTimeout(done, 120); });
+  function showProgress() {
+    const w = hers.wanted, k = placeComing(), newcomer = !!w && (!hers.on || w.who !== hers.who), herself = !!w && !herLists[w.who];
+    for (const q of ['hd', 'fort'] as const) for (const id of ['look-', 'place-']) {
+      $(id + q).classList.toggle('loading', q === k); $(id + q).setAttribute('aria-busy', String(q === k));
     }
+    for (const q of WOMEN) $('who-' + q.id).classList.toggle('loading', herself && w!.who === q.id);
+    $('whoNow').classList.toggle('loading', herself);
+    if (!isLoading()) return;
+    const share = meterShare();
+    if (share >= 0) hdShare = Math.max(hdShare, share);       // never runs backward as more files report their size
+    const pct = Math.round(hdShare * 100), last = share >= 0 && (pct >= 100 || meter.done >= meter.files), p = (share < 0 || last ? 100 : pct) + '%';
+    for (const el of [...k ? [$('look-' + k), $('place-' + k)] : [], ...WOMEN.map(q => $('who-' + q.id)), $('whoNow')]) el.style.setProperty('--p', p);
+    const sub = share < 0 ? 'This can take a few seconds' : last ? 'Almost ready…' : pct + '%', bar = share < 0 || last ? -1 : hdShare;
+    if (newcomer) {
+      $('load').style.setProperty('--view', `url(${viewOf(w!.place)})`);
+      showCard('full', `Loading ${nameOf(w!.who)}`, sub, FACES[w!.who], bar);
+    } else if (k) showCard(askedPlace || w ? 'dim' : '', `Loading ${PLACE_NAMES[k]}`, sub, viewOf(k), bar);
+    else showCard('dim', nightComing ? 'Loading the night' : `Loading ${nameOf(w!.who)}`, sub, nightComing ? NIGHT_VIEW : FACES[w!.who], bar);
+    if (k && !w) $('lookNote').textContent = `Loading ${LOOK_NAMES[k]}: ${sub.toLowerCase()} ${LOOK_NAMES[state.look]} shows until it is ready.`;
   }
-  const LOOK_NAMES: Record<LookId, string> = { hd: 'Moscow 1965', folk: 'Costume', studio: 'Studio', blueprint: 'Blueprint', stage: 'Stage' };
-  /** A short message in the tag at the foot of the view, gone after a few seconds. */
-  function flashHDTag(text: string, ms: number) {
-    const tag = $('hdTag');
-    tag.textContent = text; tag.style.setProperty('--p', '0%'); tag.hidden = false;
-    clearTimeout(hdTagTimer);
-    hdTagTimer = window.setTimeout(() => { tag.hidden = true; }, ms);
+  const LOOK_NAMES: Record<LookId, string> = { hd: 'Moscow 1965', fort: 'Fortress', folk: 'Costume', studio: 'Studio', blueprint: 'Blueprint', stage: 'Stage' };
+  const PLACE_NAMES: Record<PlaceLook, string> = { hd: 'the terrace', fort: 'the fortress' };
+  /** Something did not load: the card says so for a while, with a button to try once more. */
+  function sayFailed(what: string, retry: () => void) {
+    showCard('', `${what} did not load`, 'Check your connection', '', null, retry);
+    loadTimer = window.setTimeout(hideCard, 12000);
   }
-  meter.onChange = () => showHDProgress();
-  function loadHD() {
-    if (hd || hdLoading) return;
-    hdLoading = true; hdFailed = false; hdShare = 0;
-    Object.assign(meter, { got: 0, sized: 0, files: 0, known: 0, done: 0 });
-    showHDProgress();
-    Promise.all([HDDancer.load(dancerUrl, { color: dancerColor, normal: dancerNormal, orm: dancerOrm }),
-      HDSetting.load(renderer, { sky: settingSky, band: settingBand, skyline: settingSkyline, cap: settingCap, near: settingNear, light: settingLight, paving: pavingUrl,
-        granite: graniteUrl, leaves: leavesUrl, lawn: lawnUrl, foliage: foliageUrl, signs: signsUrl })]).then(([d, st]) => {
-      hd = d; hdSet = st; scene.add(st.root, d.root);
+  $('loadRetry').addEventListener('click', () => { const f = tryAgain; hideCard(); f?.(); });
+  meter.onChange = () => showProgress();
+  /** The dancer, once: both places wait for him. A failed try may be made again. */
+  let dancer: Promise<void> | null = null;
+  function loadDancer() {
+    dancer ??= HDDancer.load(dancerUrl, { color: dancerColor, normal: dancerNormal, orm: dancerOrm }).then(d => {
+      hd = d; d.root.visible = false; scene.add(d.root);
       d.lookAt(cam.position);
-      if (st.env) d.setEnv(st.env, 0.85);
       const lite = d.lite(0.081);            // the afterimages: a lighter copy of the body, merged on an 8 cm grid
       const maxFrames = Math.floor(2 * 1024 * 1024 / (lite.count * 6 * Float32Array.BYTES_PER_ELEMENT));
       let time = 0;
@@ -422,32 +495,213 @@ function start() {
         if (frozenHD.size < maxFrames) frozenHD.set(time, { pos: pos.slice(), nor: nor.slice() });
       } };
       hdTrail = new Trail(ghosts, at); hdKeys = new KeyGhosts(ghosts, at);
-      hdLoading = false;
-      if (wantHD) { state.look = 'hd'; flashHDTag('Moscow 1965 is on', 2500); }
-      else $('hdTag').hidden = true;
-      applyLook();
-    }).catch(err => {
-      console.warn('The HD dancer could not load:', err);
-      hdLoading = false; hdFailed = true;
-      const asked = wantHD && lookPicked;
-      wantHD = false;
-      applyLook();
-      if (asked) flashHDTag('Moscow 1965 did not load', 5000); else $('hdTag').hidden = true;
-    });
+    }).catch(err => { dancer = null; throw err; });
+    return dancer;
   }
-  /** The person taps a look. Moscow 1965 that has not loaded yet starts loading and shows once it is ready. */
+  function loadWoman(who: Who): Promise<Woman> {
+    return womenOnTheWay[who] ??= Pack.load<WomanMeta>(WOMAN_FILES[who][0]).then(b => Woman.load(b)).then(w => { women[who] = w; w.fade = 0; scene.add(w.root); return w; })
+      .catch(err => { delete womenOnTheWay[who]; throw err; });
+  }
+  function loadSteps(who: Who): Promise<void> {
+    return stepsOnTheWay[who] ??= Promise.all([loadWoman(who), Pack.load<StepsMeta>(WOMAN_FILES[who][1])]).then(([w, pack]) => {
+      w.addSteps(pack);
+      // her afterimages are frozen from a lighter copy of her, dressed for the moment asked for
+      const lite = w.lite(0.06), pose = makePose();
+      const at = (t: number) => { t = loopTime(t); samplePose(state.move, t, pose, sampleOpts()); w.read(stepId(), t); w.wear(pose, state.mirror, w.shape.m); };
+      const L = herLists[who] = { moves: herMoves(who, pack), trail: new Trail(lite, at), keys: new KeyGhosts(lite, at) };
+      L.trail.behind = L.keys.behind = cur.pel;
+    }).catch(err => { delete stepsOnTheWay[who]; throw err; });
+  }
+  const settings: Partial<Record<PlaceLook, Promise<void>>> = {};
+  /** A place, once. A failed try may be made again. */
+  const loadSetting = (k: PlaceLook) => settings[k] ??= fetchSetting(k).catch(err => { delete settings[k]; throw err; });
+  function fetchSetting(k: PlaceLook): Promise<void> {
+    if (k === 'fort') return Fort.load(renderer, fortressUrl, loadWoman('zlata'), loadWoman('kalyna')).then(f => { fort = f; f.root.visible = false; scene.add(f.root); });
+    return HDSetting.load(renderer, { sky: settingSky, band: settingBand, skyline: settingSkyline, cap: settingCap, near: settingNear, light: settingLight, paving: pavingUrl,
+      granite: graniteUrl, leaves: leavesUrl, lawn: lawnUrl, foliage: foliageUrl, signs: signsUrl }).then(st => { hdSet = st; st.root.visible = false; scene.add(st.root); });
+  }
+  function loadPlace(k: PlaceLook) {
+    if (ready(k) || loading[k]) return;
+    newRound();
+    loading[k] = true; failed = null;
+    (askedPlace ? painted() : Promise.resolve()).then(() => Promise.all([loadDancer(), loadSetting(k)])).then(() => {
+      loading[k] = false;
+      if (wanted === k) { state.look = k; applyLook(); if (k === 'fort' && state.night) setNight(true); }
+      if (!isLoading()) loaded();
+    }).catch(err => {
+      console.warn(`${LOOK_NAMES[k]} could not load:`, err);
+      loading[k] = false;
+      if (wanted !== k) return;
+      const asked = lookPicked;
+      failed = k; wanted = null;
+      applyLook();
+      if (asked) sayFailed(k === 'hd' ? 'The terrace' : 'The fortress', () => pickLook(k)); else hideCard();
+    });
+    showProgress();
+  }
+  // ---------- The women's moves ----------
+  const HER_PLACES: Record<PlaceLook, string> = { hd: 'The Lenin Hills terrace in Moscow. In the footprints red is her left, green her right',
+    fort: 'Fortress: an oak dance floor above the river. In the footprints red is her left, green her right' };
+  /** The person picks one of her steps, the other woman, or another place for her: shown as soon as its files are here.
+   *  She dances where he was, if he was in one of the two places. */
+  function pickStep(step: string, who = hers.wanted?.who ?? hers.who, place = hers.wanted?.place ?? (isPlace(state.look) ? state.look : hers.place)) {
+    const w = hers.wanted;
+    if (w && w.who === who && w.place === place) { w.step = step; return; }
+    const next = { step, who, place };
+    if (herLists[who] && placeReady(place)) { hers.wanted = next; showHers(); loaded(); return; }
+    newRound();
+    hers.wanted = next;
+    painted().then(() => Promise.all([loadSteps(who), loadSetting(place)])).then(() => {
+      if (hers.wanted !== next) return;
+      showHers(); loaded();
+    }).catch(err => {
+      console.warn('The women\'s moves could not load:', err);
+      if (hers.wanted !== next) return;
+      hers.wanted = null; applyLook();
+      sayFailed(hers.on && who === hers.who ? place === 'hd' ? 'The terrace' : 'The fortress' : nameOf(who), () => pickStep(next.step, who, place));
+    });
+    applyLook();
+  }
+  /** Her files, ahead of time: the person has chosen the woman on the title and is about to start. */
+  function fetchHers() {
+    if (herLists[hers.who] && placeReady(hers.place)) return;
+    newRound(); early++;
+    Promise.all([loadSteps(hers.who), loadSetting(hers.place)]).catch(() => { /* asked for again when she is to dance */ }).then(() => { early--; });
+  }
+  type Dancer = 'man' | Who;
+  const DANCERS: Dancer[] = ['man', 'zlata', 'kalyna'];
+  /** Who dances, or is on the way. */
+  const dancerNow = (): Dancer => hers.wanted?.who ?? (hers.on ? hers.who : 'man');
+  function pickDancer(who: Dancer) {
+    if (who === dancerNow()) return;
+    if (who === 'man') leaveHers(hers.on ? hers.his.move : state.move);
+    else pickStep(hers.wanted?.step ?? (hers.on ? stepId() : hers.last), who);
+  }
+  function showHers() {
+    const w = hers.wanted!, same = hers.on && hers.who === w.who, again = hers.on && stepId() === w.step, t = state.t, part = state.loop.id;
+    if (!hers.on) hers.his = { move: state.move, look: state.look, wanted };
+    hers.wanted = null; wanted = null;
+    hers.on = true; hers.who = w.who; hers.place = w.place; hers.moves = herLists[w.who]!.moves;
+    try { localStorage.setItem('hopak-who', w.who); localStorage.setItem('hopak-her-place', w.place); } catch (err) { /* optional */ }
+    state.look = w.place;
+    const keep = again && !state.follow ? herLists[w.who]!.moves.find(m => stepId(m) === w.step)! : null;
+    if (state.film) setFilm(false);
+    showList();
+    if (keep && keep.id === state.move.id) { applyLook(); }           // only the place has changed: she dances on
+    else {
+      setMove(hers.moves.find(m => stepId(m) === w.step) ?? hers.moves[0]);
+      // the other woman takes over where the first one was
+      if (keep) { setLoop(keep.loops.find(L => L.id === part) ?? keep.loops[0]); state.t = t; }
+      if (!same) carry = 0;          // she passes into the next step; nobody turns into somebody else
+      applyLook();
+    }
+    if (w.place === 'fort' && state.night) setNight(true);
+  }
+  /** Back to his moves: in the place she was in, or in the plain look he had. */
+  function leaveHers(m: Move) {
+    hers.wanted = null;
+    if (hers.on) {
+      const h = hers.his, here = state.look as PlaceLook;
+      hers.last = stepId();
+      hers.on = false;
+      state.look = h.look; wanted = h.wanted;
+      if (isPlace(h.look) || h.wanted) { if (ready(here)) { state.look = here; wanted = null; } else { state.look = isPlace(h.look) ? 'folk' : h.look; wanted = here; } }
+      showList();
+      setMove(m); carry = 0;
+      if (wanted) { askedPlace = true; loadPlace(wanted); }
+      applyLook();
+      if (state.look === 'fort' && state.night) setNight(true);
+    } else { if (m !== state.move) setMove(m); applyLook(); }
+    if (!isLoading()) loaded();
+  }
+  /** What differs on the page between the men's moves and the women's. */
+  function showList() {
+    if (hers.on) app.dataset.list = 'hers'; else delete app.dataset.list;
+    const who = dancerNow(), b = $('whoNow');
+    for (const q of DANCERS) $('who-' + q).setAttribute('aria-pressed', String(q === who));
+    if (b.dataset.who === who) return;
+    b.dataset.who = who; b.style.backgroundImage = `url(${FACES[who]})`;
+    const name = who === 'man' ? 'Man' : nameOf(who);
+    b.querySelector('span')!.textContent = name;
+    b.setAttribute('aria-label', `Dancer: ${name}. Change the dancer`);
+  }
+  /** The three faces, in place of the one that says who dances. The places make way for them. */
+  function openWho(on: boolean) {
+    if (on === !$('whoPick').hidden) return;
+    $('whoPick').hidden = !on; $('whoNow').hidden = on; $('places').hidden = on;
+    $('whoNow').setAttribute('aria-expanded', String(on));
+    (on ? $('who-' + dancerNow()) : $('whoNow')).focus({ preventScroll: true });
+  }
+  /** Put her in the pose that is shown, with her clothes as they are at that moment of the step. */
+  function dress(w: Woman, shown: number) {
+    const s = seamOn ? seamAt() : null;
+    w.read(stepId(), shown, s ? s.k : 0, s ? s.tb : 0);
+    if (carryLeft > 0) w.carry(carryLeft);
+    w.wear(cur, state.mirror);
+    if (herPatch.visible) {
+      const up = Math.min(1, Math.max(0, Math.min(...cur.side.flatMap(q => [q.an.y - 0.09, q.to.y - 0.03]))) / 1.1);
+      herPatch.position.x = cur.pel.x; herPatch.position.z = cur.pel.z; herPatch.scale.setScalar(1.1 + 0.6 * up); herPatch.material.opacity = 0.5 - 0.2 * up;
+    }
+  }
+  /** The person taps a look. A place that has not loaded yet starts loading and shows once it is ready. */
   function pickLook(k: LookId) {
-    lookPicked = true;
+    if (isPlace(k) && (hers.on || hers.wanted)) { pickStep(hers.wanted?.step ?? stepId(), undefined, k); return; }
+    if (hers.on) return;
+    hers.wanted = null;
+    lookPicked = askedPlace = true;
     try { localStorage.setItem('hopak-look', k); } catch (err) { /* optional */ }
-    wantHD = k === 'hd';
-    if (wantHD && !hd) { loadHD(); applyLook(); return; }
-    if (!wantHD && hdLoading) $('hdTag').hidden = true;
+    wanted = isPlace(k) ? k : null;
+    if (wanted && !ready(wanted)) { loadPlace(wanted); applyLook(); return; }
     state.look = k; applyLook();
+    if (k === 'fort' && state.night) setNight(true);
+    if (!isLoading()) loaded();
+  }
+  /** The Fortress by night: its light is one more file, fetched the first time; the sunset stays until it is here. */
+  function setNight(on: boolean) {
+    state.night = on;
+    try { localStorage.setItem('hopak-night', on ? '1' : '0'); } catch (err) { /* optional */ }
+    if (on && fort && !fort.hasNight) {
+      $('fortNight').setAttribute('aria-busy', 'true');
+      if (!nightComing) {
+        newRound(); nightComing = true;
+        painted().then(() => fort!.addNight(nightUrl)).then(() => true, () => { state.night = false; return false; }).then(ok => {
+          nightComing = false;
+          $('fortNight').setAttribute('aria-busy', 'false'); applyLook();
+          if (ok) { if (!isLoading()) loaded(); } else sayFailed('The night', () => setNight(true));
+        });
+      }
+      showFort(); showProgress();
+      return;
+    }
+    applyLook();
+  }
+  function setCompany(on: boolean) {
+    state.company = on;
+    try { localStorage.setItem('hopak-alone', on ? '0' : '1'); } catch (err) { /* optional */ }
+    if (fort) fort.company = on;
+    showFort();
+  }
+  /** The faces and the places make way for the count-in and the next move's name where the view is narrow, and for the
+   *  dancer where it is very low. */
+  function showPlaces() { $('corner').hidden = state.follow && stage.clientWidth < 620 || stage.clientHeight < 220; }
+  /** The Fortress's own switches show while it is on (or on its way). */
+  function showFort() {
+    $('fortRow').hidden = placeNow() !== 'fort';
+    $('fortWomen').setAttribute('aria-pressed', String(state.company));
+    $('fortNight').setAttribute('aria-pressed', String(state.night));
+    const b = $('place-fort'), view = state.night ? NIGHT_VIEW : FORTRESS_VIEW;
+    if (b.dataset.view !== String(state.night)) { b.style.backgroundImage = `url(${view})`; b.dataset.view = String(state.night); }
+    b.classList.toggle('night', state.night);
+    b.title = inFort() ? `Tap again for ${state.night ? 'the sunset' : 'the night'}` : 'The fortress, with the two women';
+    b.setAttribute('aria-label', inFort() ? `Fortress. Switch to ${state.night ? 'sunset' : 'night'}` : 'Dance in the fortress');
   }
   const ribbons = new Ribbons(), footprints = new Footprints();
   let tracks: Tracks | null = null, keyTimes: number[] = [];
   /** Forget everything the trails have worked out (after the move, loop, mirror or costume changes). */
-  function resetTrails() { trail.reset(); keyGhosts.reset(); hdTrail?.reset(); hdKeys?.reset(); frozenHD.clear(); tracks = null; }
+  function resetTrails() {
+    for (const g of [trail, keyGhosts, hdTrail, hdKeys, ...Object.values(herLists).flatMap(l => [l.trail, l.keys])]) g?.reset();
+    frozenHD.clear(); tracks = null;
+  }
   // The rug is laid where the loop is danced, and made bigger when the dancer travels further than it reaches, so
   // a travelling move never runs off its edge. A move danced near the middle keeps the rug where it always is.
   const RUG_REACH = 2.15;            // metres from the rug's middle that its pattern covers, at its normal size
@@ -477,7 +731,7 @@ function start() {
   // ---------- Looks ----------
   /** The small left/right key shows whenever the figure or the trails are coloured by side. */
   function showLegend() {
-    const lr = state.look === 'folk' || state.look === 'hd' ? 'red, the right is green' : state.look === 'stage' ? 'rose, the right is teal' : 'orange, the right is teal';
+    const lr = state.look === 'folk' || isPlace(state.look) ? 'red, the right is green' : state.look === 'stage' ? 'rose, the right is teal' : 'orange, the right is teal';
     for (const id of ['miniLegend', 'legendFull']) {
       const el = document.getElementById(id);
       if (el) el.setAttribute('aria-label', "The dancer's left is " + lr);
@@ -485,6 +739,7 @@ function start() {
     $('miniLegend').hidden = false;          // the knees and feet are coloured by side in every look
   }
   const bgColor = new T.Color();
+  let hdEnv: T.Texture | null = null;
   const SIDED_ROLES = new Set(['foot', 'jointFoot', 'hand']);
   // Knees and feet carry the side colours in every look, so two legs folded together in a deep squat are told
   // apart; the hands join them when the trails are coloured by side.
@@ -495,7 +750,7 @@ function start() {
     const sided = state.trails.ribbons || state.trails.prints || state.trails.next;
     for (const p of figure.parts) {
       const isJoint = p.role.startsWith('joint');
-      const dressed = state.look === 'folk' || state.look === 'hd';
+      const dressed = state.look === 'folk' || isPlace(state.look);
       // Hip balls wear the body colour outside the costume: a darker dome on each side of the seat read badly from behind.
       let mat = dressed ? M[p.dress] : p.tone ? M[p.tone] : isJoint && p.role !== 'jointLeg' ? M.joint : M.body;
       let wire = M.wire;
@@ -513,12 +768,22 @@ function start() {
       if (L.wire) p.wire.material = wire;
       p.mesh.castShadow = !L.wire && p.role !== 'face';      // the face's small parts add nothing to the shadow
     }
-    figure.setCostume(state.look === 'folk' || state.look === 'hd');
-    if (hd) { hd.setHighlight(state.highlight); hd.root.visible = hdOn(); }
-    if (hdSet) hdSet.root.visible = hdOn();
-    // the terrace's lawns, woods and path run on beyond the other looks' 80 m (their pixels stay as they were)
-    cam.far = hdOn() ? 240 : 80; cam.updateProjectionMatrix();
-    floor.visible = !hdOn();                // the terrace's own paving replaces the rug
+    figure.setCostume(state.look === 'folk' || isPlace(state.look));
+    if (hd) { hd.setHighlight(state.highlight); hd.root.visible = hdOn() && !hers.on; }
+    const lead = her();
+    for (const w of Object.values(women)) {
+      w.lead = w === lead;
+      if (w === lead) { w.fade = 1; w.setHighlight(state.highlight); w.setEnv(inFort() ? null : hdSet!.env, 0.55); }
+      else { w.setEnv(null, 1); if (lead || !inFort()) w.fade = 0; }
+    }
+    if (fort) fort.lead = lead;
+    herPatch.visible = !!lead && !inFort();
+    if (hdSet) hdSet.root.visible = hdOn() && !inFort();
+    if (fort) fort.root.visible = inFort();
+    // the terrace's lawns, woods and path run on beyond the other looks' 80 m (their pixels stay as they were), and the
+    // fortress looks out over the river
+    cam.far = inFort() ? 400 : hdOn() ? 240 : 80; cam.updateProjectionMatrix();
+    floor.visible = !hdOn();                // each place has a floor of its own instead of the rug
     figure.root.visible = figure.root.matrixWorldAutoUpdate = !hdOn();
     showLegend();
     resetTrails();
@@ -535,18 +800,30 @@ function start() {
     rim.visible = !!L.rim;
     if (L.rim) { rim.color.setHex(L.rim[0]); rim.intensity = L.rim[1]; rim.position.fromArray(L.rim[2]); }
     rim.target.position.set(0, 0, 0); rim.target.updateMatrixWorld();     // HD moves it each frame (see frame())
-    shadowPlane.visible = L.shadow > 0 && !hdOn(); shadowMat.opacity = L.shadow;     // the terrace's paving takes HD's shadow itself
+    shadowPlane.visible = L.shadow > 0 && !hdOn(); shadowMat.opacity = L.shadow;     // each place's floor takes his shadow itself
     renderer.toneMapping = L.tone ? T.ACESFilmicToneMapping : T.NoToneMapping;
     renderer.toneMappingExposure = L.tone ?? 1;
-    for (const g of [trail, keyGhosts, hdTrail, hdKeys]) g?.setBlending(L.ghost.add);
+    const reach = inFort() ? 5 : 2.4;         // low sun and three dancers: the shadows reach further there
+    sc.left = -reach; sc.right = reach; sc.top = inFort() ? 3.6 : 2.4; sc.bottom = -sc.top; sc.updateProjectionMatrix();
+    if (inFort()) {
+      fort!.company = state.company;
+      fort!.light(state.night ? 'night' : 'sunset', hemi, key, rim);
+      renderer.toneMappingExposure = fort!.exposure;
+    }
+    // his costume mirrors the sky he stands under
+    const env = inFort() ? fort!.place.env[fort!.hour] : hdSet?.env;
+    if (hd && env && env !== hdEnv) { hd.setEnv(env, 0.85); hdEnv = env; }
+    for (const g of [trail, keyGhosts, hdTrail, hdKeys, ...Object.values(herLists).flatMap(l => [l.trail, l.keys])]) g?.setBlending(L.ghost.add);
     applyMaterials();
-    // Moscow 1965 on its way counts as the chosen look: its button shows how far it has loaded.
-    const chosen = wantHD ? 'hd' : state.look;
+    // A place on its way counts as the chosen look: its button shows how far it has loaded.
+    const chosen = placeNow();
     for (const k of LOOK_ORDER) $('look-' + k).setAttribute('aria-pressed', String(k === chosen));
+    for (const k of ['hd', 'fort'] as const) $('place-' + k).setAttribute('aria-pressed', String(k === chosen));
+    showFort(); showList();
     // the look in use, named and described under the buttons (a button's title shows only to a mouse)
-    $('lookNote').textContent = $('look-' + state.look).title
-      + (hdFailed && state.look !== 'hd' ? '. Moscow 1965 could not load: tap it to try again.' : '');
-    showHDProgress();
+    $('lookNote').textContent = hers.on ? HER_PLACES[state.look as PlaceLook] : $('look-' + state.look).title
+      + (failed && state.look !== failed ? `. ${LOOK_NAMES[failed]} could not load: tap it to try again.` : '');
+    showProgress();
   }
 
   // ---------- Camera ----------
@@ -694,6 +971,19 @@ function start() {
   }
   $('play').addEventListener('click', () => setPlaying(!state.playing));
   for (const k of LOOK_ORDER) $('look-' + k).addEventListener('click', () => pickLook(k));
+  $('place-hd').style.backgroundImage = `url(${MOSCOW_VIEW})`;
+  $('place-hd').addEventListener('click', () => { if (placeNow() !== 'hd') pickLook('hd'); });
+  // The Fortress's picture shows the hour it has there; tapped again while he dances in it, the other one comes.
+  $('place-fort').addEventListener('click', () => { if (inFort() && placeNow() === 'fort') setNight(!state.night); else if (placeNow() !== 'fort') pickLook('fort'); });
+  for (const id of DANCERS) {
+    $('who-' + id).style.backgroundImage = `url(${FACES[id]})`;
+    $('who-' + id).addEventListener('click', () => { openWho(false); pickDancer(id); });
+  }
+  $('whoNow').addEventListener('click', () => openWho(true));
+  addEventListener('pointerdown', e => { if (!$('whoPick').hidden && !(e.target as Element).closest?.('#whoPick')) openWho(false); }, { capture: true });
+  $('hisFace').style.backgroundImage = `url(${FACES.man})`; $('hersFace').style.backgroundImage = `url(${FACES.zlata})`;
+  $('fortWomen').addEventListener('click', () => setCompany(!state.company));
+  $('fortNight').addEventListener('click', () => setNight(!state.night));
   const speedBtns = [...document.querySelectorAll<HTMLElement>('[data-speed]')];
   for (const b of speedBtns) b.addEventListener('click', () => {
     state.speed = parseFloat(b.dataset.speed!);
@@ -774,11 +1064,10 @@ function start() {
     queueMicrotask(resize);           // size the caption box for this move's captions
     const ys = m.data.pose.root.map(r => r[1]);
     targetY = clamp(ys.reduce((a, b) => a + b, 0) / ys.length + 0.25, 0.7, 1.2);
-    const at = MOVES.indexOf(m);
-    $('eyebrow').textContent = `Move ${at + 1} of ${MOVES.length}` + (m.tag ? ' · Group' : '');
+    const all = list(), at = all.indexOf(m);
+    $('eyebrow').textContent = hers.on ? `Women's move ${at + 1} of ${all.length}` : `Move ${at + 1} of ${all.length}` + (m.tag ? ' · Group' : '');
     $<HTMLButtonElement>('movePrev').disabled = at <= 0;
-    $<HTMLButtonElement>('moveNext').disabled = at >= MOVES.length - 1;
-    for (const r of moveList.querySelectorAll('button')) r.setAttribute('aria-current', String(r.dataset.move === m.id));
+    $<HTMLButtonElement>('moveNext').disabled = at >= all.length - 1;
     $('moveName').textContent = m.name;
     $('moveUk').textContent = m.uk;
     ($('moveUk').parentElement as HTMLElement).hidden = !m.uk;      // no Ukrainian name confirmed for this move
@@ -794,8 +1083,8 @@ function start() {
       };
       if (m.summary !== m.gist) fold('More', m.summary);
       const src = m.data.source;
-      // The film time once: from the method text where it gives one, otherwise from the data.
-      fold('How it was made', /\d:\d\d/.test(m.method) ? m.method : `${m.method} In the film from ${filmClock(src.t0)} to ${filmClock(src.t1)}.`);
+      // The film time once: from the method text where it gives one, otherwise from the data (her steps are not from the film).
+      fold('How it was made', hers.on || /\d:\d\d/.test(m.method) ? m.method : `${m.method} In the film from ${filmClock(src.t0)} to ${filmClock(src.t1)}.`);
     }
     $('aboutNote').hidden = true; $('aboutBtn').setAttribute('aria-expanded', 'false');
     // A move the film does not show clearly is marked, and the mark opens what was guessed.
@@ -816,48 +1105,64 @@ function start() {
     for (const L of m.loops) {
       const b = document.createElement('button');
       b.className = 'btn'; b.id = 'loop-' + L.id; b.dataset.loop = L.id; b.textContent = L.label;
-      b.title = L.id === 'all' ? 'Play the whole move' : `Practise this part on a loop`;
+      b.title = L.id === 'all' ? `Play the whole ${hers.on ? 'step' : 'move'}` : `Practise this part on a loop`;
       b.addEventListener('click', () => { setFollow(false); setLoop(L); });
       loopsEl.appendChild(b);
     }
     loopsEl.scrollLeft = 0;
     setLoop(m.loops[0]);
     // A move chosen by hand during Follow along: the workout carries on from it, after a count-in.
-    if (state.follow && !followStepping) { state.fs = FL.startAt(MOVES, at, state.speed, state.fs?.seg ?? 0); syncFollow(); }
+    if (state.follow && !followStepping) { state.fs = FL.startAt(all, at, state.speed, state.fs?.seg ?? 0); syncFollow(); }
   }
   // The list of moves: a sheet opened from the bar at the top, plus previous and next arrows.
   const filmClock = (sec: number) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
   const openSheet = (on: boolean) => {
     sheet.hidden = !on; $('moveOpen').setAttribute('aria-expanded', String(on));
-    if (on) {
-      // Bring the current move into view inside the list only. A plain focus() would also scroll the page
-      // that holds this one, which can push the list out of sight.
-      const cur = moveList.querySelector('[aria-current="true"]') as HTMLElement | null;
-      if (cur) {
-        moveList.scrollTop = Math.max(0, cur.offsetTop - moveList.offsetTop - (moveList.clientHeight - cur.offsetHeight) / 2);
-        cur.focus({ preventScroll: true });
-      }
-    }
+    if (on) { fillList(hers.on ? 'hers' : 'his'); showCurrent()?.focus({ preventScroll: true }); }
     else $('moveOpen').focus();
   };
-  for (const m of MOVES) {
-    const li = document.createElement('li'), b = document.createElement('button');
-    b.className = 'moveRow'; b.dataset.move = m.id;
-    const num = document.createElement('span'); num.className = 'num'; num.textContent = String(MOVES.indexOf(m) + 1);
-    const mid = document.createElement('span');
-    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = m.name;
-    const sub = document.createElement('span'); sub.className = 'sub';
-    if (m.estimate) { const e = document.createElement('span'); e.className = 'chip est'; e.textContent = 'Estimate'; sub.append(e); }
-    if (m.tag) { const g = document.createElement('span'); g.className = 'chip grp'; g.textContent = 'Group'; sub.append(g); }
-    // A long Ukrainian name is shown without its transliteration in the list, so the row stays short.
-    sub.append(m.uk ? (m.uk.length > 24 ? m.uk : `${m.uk} (${m.translit})`) : '');
-    mid.append(nm, sub);
-    b.append(num, mid);
-    b.addEventListener('click', () => { setMove(m); openSheet(false); });
-    li.appendChild(b); moveList.appendChild(li);
+  /** Bring the current move into view inside the list only. A plain focus() would also scroll the page that holds this
+   *  one, which can push the list out of sight. */
+  function showCurrent() {
+    const cur = moveList.querySelector('[aria-current="true"]') as HTMLElement | null;
+    moveList.scrollTop = cur ? Math.max(0, cur.offsetTop - moveList.offsetTop - (moveList.clientHeight - cur.offsetHeight) / 2) : 0;
+    return cur;
   }
-  $('sheetNote').textContent = (MOVES.length >= TOTAL_MOVES ? 'In dance order.' : `${MOVES.length} of ${TOTAL_MOVES} moves, in dance order.`)
-    + ' Estimate: partly guessed, as the film is unclear. Group: one dancer from a group step.';
+  // Two lists behind two tabs: the men's moves and the women's.
+  const TABS = { his: $('tabHis'), hers: $('tabHers') };
+  $('hisCount').textContent = String(MOVES.length); $('hersCount').textContent = String(HER_COUNT);
+  function fillList(which: 'his' | 'hers') {
+    for (const k of ['his', 'hers'] as const) { TABS[k].setAttribute('aria-selected', String(k === which)); TABS[k].tabIndex = k === which ? 0 : -1; }
+    moveList.setAttribute('aria-labelledby', TABS[which].id);
+    moveList.textContent = '';
+    const row = (n: number, id: string, name: string, uk: string, translit: string, now: boolean, chips: [string, string][], pick: () => void) => {
+      const li = document.createElement('li'), b = document.createElement('button');
+      b.className = 'moveRow'; b.dataset.move = id; b.setAttribute('aria-current', String(now));
+      const num = document.createElement('span'); num.className = 'num'; num.textContent = String(n);
+      const mid = document.createElement('span');
+      const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = name;
+      const sub = document.createElement('span'); sub.className = 'sub';
+      for (const [kind, text] of chips) { const c = document.createElement('span'); c.className = 'chip ' + kind; c.textContent = text; sub.append(c); }
+      // A long Ukrainian name is shown without its transliteration in the list, so the row stays short.
+      sub.append(uk ? (uk.length > 24 ? uk : `${uk} (${translit})`) : '');
+      mid.append(nm, sub);
+      b.append(num, mid);
+      b.addEventListener('click', () => { pick(); openSheet(false); });
+      li.appendChild(b); moveList.appendChild(li);
+    };
+    if (which === 'his') MOVES.forEach((m, i) => row(i + 1, m.id, m.name, m.uk, m.translit, !hers.on && m === state.move,
+      [...m.estimate ? [['est', 'Estimate'] as [string, string]] : [], ...m.tag ? [['grp', 'Group'] as [string, string]] : []], () => { if (hers.on || hers.wanted) leaveHers(m); else setMove(m); }));
+    else STEPS.forEach((q, i) => row(i + 1, q.id, q.name, q.uk ?? '', q.translit ?? '', hers.on && stepId() === q.id, [], () => {
+      if (hers.on && !hers.wanted) setMove(hers.moves[i]); else pickStep(q.id);
+    }));
+    $('sheetNote').textContent = which === 'hers' ? 'The women\'s part, danced by Zlata or Kalyna, from calm steps to fast ones.'
+      : (MOVES.length >= TOTAL_MOVES ? 'In dance order.' : `${MOVES.length} of ${TOTAL_MOVES} moves, in dance order.`)
+        + ' Estimate: partly guessed, as the film is unclear. Group: one dancer from a group step.';
+  }
+  for (const k of ['his', 'hers'] as const) {
+    TABS[k].addEventListener('click', () => { fillList(k); showCurrent(); TABS[k].focus({ preventScroll: true }); });
+    TABS[k].addEventListener('keydown', e => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { const o = k === 'his' ? 'hers' : 'his'; fillList(o); TABS[o].focus(); e.preventDefault(); } });
+  }
   // The two notes under the name open one at a time.
   const notes: [string, string][] = [['estBadge', 'estNote'], ['aboutBtn', 'aboutNote']];
   for (const [bid] of notes) $(bid).addEventListener('click', () => {
@@ -878,9 +1183,9 @@ function start() {
   sheet.addEventListener('click', e => { if (e.target === sheet) openSheet(false); });
   addEventListener('keydown', e => {
     if (e.key !== 'Escape') return;
-    if (!welcome.hidden) closeWelcome(); else if (!sheet.hidden) openSheet(false); else if (app.classList.contains('toolsOpen')) openTools(false);
+    if (!$('whoPick').hidden) openWho(false); else if (!welcome.hidden) closeWelcome(); else if (!sheet.hidden) openSheet(false); else if (app.classList.contains('toolsOpen')) openTools(false);
   });
-  const stepMove = (d: number) => { const m = MOVES[MOVES.indexOf(state.move) + d]; if (m) setMove(m); };
+  const stepMove = (d: number) => { const m = list()[list().indexOf(state.move) + d]; if (m) { if (hers.wanted) hers.wanted.step = stepId(m); setMove(m); } };
   $('movePrev').addEventListener('click', () => stepMove(-1));
   $('moveNext').addEventListener('click', () => stepMove(1));
   scrub.addEventListener('input', () => {
@@ -933,8 +1238,8 @@ function start() {
     let nt = '';
     if (fs && state.playing && fs.kind !== 'count' && fs.reps >= fs.target - 1) {
       const left = fs.kind === 'rest' ? fs.left + (fs.thenCount ? 0 : (L.t1 - L.t0) / state.speed) : (L.t1 - state.t) / state.speed;
-      const nxt = MOVES[fs.mi + 1];
-      if (left < 3.2) nt = nxt ? `Next in ${Math.max(1, Math.ceil(left))} s: ${nxt.name}` : 'Last rep of the last move';
+      const nxt = list()[fs.mi + 1];
+      if (left < 3.2) nt = nxt ? `Next in ${Math.max(1, Math.ceil(left))} s: ${nxt.name}` : `Last rep of the last ${hers.on ? 'step' : 'move'}`;
     }
     if (finishedAt && performance.now() - finishedAt < 6000) nt = `Done: ${mmss(state.workout)} of dancing`;
     if (nt !== nextText) { nextText = nt; nextUp.textContent = nt; nextUp.hidden = !nt; }
@@ -968,11 +1273,11 @@ function start() {
   let finishedAt = 0, followStepping = false, countShown = -1;
   const music = new FollowMusic();
   /** Seconds of follow along still to come, at the chosen speed, from the present moment. */
-  const followLeft = () => state.fs ? FL.timeLeft(MOVES, state.fs, state.speed) : 0;
+  const followLeft = () => state.fs ? FL.timeLeft(list(), state.fs, state.speed) : 0;
   /** Put the viewer where the workout is: its move, its place in the move, the repeat it is on. */
   function syncFollow() {
     const fs = state.fs!;
-    const m = MOVES[fs.mi];
+    const m = list()[fs.mi];
     if (m !== state.move) { followStepping = true; setMove(m); followStepping = false; }
     if (fs.kind === 'dance' && fs.t < state.t - 1e-6) snapTarget = true;      // back to the start of a travelling move
     state.t = fs.t;
@@ -986,10 +1291,11 @@ function start() {
     $('follow').title = on ? 'Stop Follow along' : 'Play every move from here to the end, a few times each';
     if (on) followTried();
     $('beatBtn').hidden = !on || music.broken;
+    showPlaces();
     if (on) {
       finishedAt = 0; state.workout = 0;
       setLoop(state.move.loops[0]);
-      state.fs = FL.startAt(MOVES, MOVES.indexOf(state.move), state.speed);
+      state.fs = FL.startAt(list(), list().indexOf(state.move), state.speed);
       syncFollow();
       setFilm(false); goTo(VIEWS.front[0], VIEWS.front[1], 1); markView('front');      // face the dancer, the easiest way to copy
       setPlaying(true);
@@ -1027,7 +1333,7 @@ function start() {
   /** Step the workout by dt real seconds, keeping the count display up to date. */
   function stepFollow(dt: number) {
     const fs = state.fs!;
-    FL.step(MOVES, fs, dt, state.speed);
+    FL.step(list(), fs, dt, state.speed);
     syncFollow();
     if (fs.kind === 'done') finishFollow();
   }
@@ -1036,7 +1342,7 @@ function start() {
     if (!state.fs) return;
     const ahead = FL.copy(state.fs), span = music.horizon() - heardNow;
     if (span <= 0) return;
-    FL.step(MOVES, ahead, span, state.speed, e => {
+    FL.step(list(), ahead, span, state.speed, e => {
       const at = heardNow + e.off;
       if (e.kind === 'count') music.click(e.key, at, e.j);
       else music.beat(e.key, at, e.k, e.len, e.nextLen, e.first, e.move);
@@ -1050,12 +1356,12 @@ function start() {
     canvas.focus({ preventScroll: true });
   }
   $('welcomeLearn').addEventListener('click', () => {
-    if (!welcome.classList.contains('again')) { setFollow(false); setMove(MOVES[0]); }
+    if (!welcome.classList.contains('again')) { setFollow(false); leaveHers(MOVES[0]); }
     closeWelcome();
   });
   // The welcome button says how long the whole workout is, at full speed.
   $('welcomeFollow').textContent = `Follow along (about ${Math.round(FL.timeLeft(MOVES, FL.startAt(MOVES, 0, 1), 1) / 60)} min)`;
-  $('welcomeFollow').addEventListener('click', () => { music.unlock(); setMove(MOVES[0]); closeWelcome(); setFollow(true); });
+  $('welcomeFollow').addEventListener('click', () => { music.unlock(); leaveHers(MOVES[0]); closeWelcome(); setFollow(true); });
   // Tips seen again: the card only reminds, so its first button closes it instead of starting over at move 1.
   $('showWelcome').addEventListener('click', () => {
     welcome.hidden = false; welcome.classList.add('again'); $('welcomeLearn').textContent = 'Got it';
@@ -1083,10 +1389,16 @@ function start() {
   // and the 3D view both rest, and the dancer does not run on unseen.
   let filmOpen = false;
   const film = initFilm(app, on => { filmOpen = on; title.rest(on); if (!on) last = performance.now(); });
-  const title = initTitle(app, TOTAL_MOVES, () => {
+  let danced = false;
+  const title = initTitle(app, TOTAL_MOVES, woman => {
+    // The first time she dances in her own place; later on, wherever the dancing was.
+    if (woman) { welcome.hidden = true; if (dancerNow() === 'man') pickStep(hers.last, hers.who, danced && isPlace(state.look) ? state.look : hers.place); }
+    else pickDancer('man');
+    danced = true;
     state.t = state.loop.t0; state.hold = 0; last = performance.now();
     (welcome.hidden ? canvas : $('welcomeLearn')).focus({ preventScroll: true });
-  }, () => film.open());
+  }, () => film.open(), { woman: () => dancerNow() !== 'man', face: who => FACES[who === 'man' ? 'man' : hers.who], choose: woman => { if (woman) fetchHers(); } });
+  $('boot').remove();
   $('showFilm').addEventListener('click', () => { if (app.classList.contains('toolsOpen')) openTools(false); film.open(); });
   $('showCredits').addEventListener('click', () => { if (app.classList.contains('toolsOpen')) openTools(false); title.credits(true); });
   $('homeBtn').addEventListener('click', () => { if (app.classList.contains('toolsOpen')) openTools(false); if (!sheet.hidden) openSheet(false); title.open(); });
@@ -1142,6 +1454,8 @@ function start() {
     const tb = $('tools').getBoundingClientRect();
     const sheetH = app.classList.contains('toolsOpen') && getComputedStyle($('tools')).position === 'fixed' && tb.left <= sr.left + 1 ? Math.max(0, sr.bottom - tb.top) : 0;
     stage.style.setProperty('--strip-h', Math.round(sb.height) + 'px');
+    stage.style.setProperty('--sheet-h', Math.round(sheetH) + 'px');
+    showPlaces();
     const room = h - top - bottom, need = h * 0.55;
     const k = room >= need ? 1 : Math.max(0, (room - h * 0.2) / (need - h * 0.2));
     free.w = w; free.h = h; free.top = Math.round((top + 4) * k); free.bottom = Math.round((bottom + 4) * k);
@@ -1161,7 +1475,7 @@ function start() {
   let awakeUntil = 0;
   const sigOf = () => [state.t, state.hold, state.fs?.kind, state.fs?.left, state.move.id, state.loop.id, state.mirror, state.look, state.highlight, state.film,
     state.speed, view.taz, view.tpol, view.tzoom, free.w, free.h, free.top, free.bottom, renderer.getPixelRatio(),
-    TRAIL_KINDS.map(k => +state.trails[k]).join(''), RIBBON_PARTS.map(k => +state.parts[k]).join(''), qaCam ? qaCam.pos.join(',') : '', hd ? 1 : 0].join('|');
+    TRAIL_KINDS.map(k => +state.trails[k]).join(''), RIBBON_PARTS.map(k => +state.parts[k]).join(''), qaCam ? qaCam.pos.join(',') : '', hd ? 1 : 0, inFort() ? fort!.sig : ''].join('|');
   // Any touch, click, key or scroll keeps drawing for a moment, whatever it changed.
   for (const ev of ['pointerdown', 'pointermove', 'pointerup', 'wheel', 'keydown', 'click', 'input']) addEventListener(ev, () => { awakeUntil = performance.now() + 600; }, { capture: true, passive: true });
   function frame(now: number) {
@@ -1177,7 +1491,7 @@ function start() {
     music.want(state.follow && state.playing && !held);
     const settled = view.taz === view.az && view.tpol === view.pol && view.tzoom === view.zoom
       && goal.x === target.x && goal.z === target.z && targetY === target.y;
-    if ((!state.playing || held) && settled && !snapTarget && now > awakeUntil && !(finishedAt && now - finishedAt < 6500) && sigOf() === drawnSig) {
+    if ((!state.playing || held) && settled && !(inFort() && fort!.restless) && !snapTarget && now > awakeUntil && !(finishedAt && now - finishedAt < 6500) && sigOf() === drawnSig) {
       last = now; requestAnimationFrame(frame); return;
     }
     // Advance by the real time since the last frame, so 1x stays real dancing speed even when a slow phone
@@ -1206,12 +1520,12 @@ function start() {
         }
       }
     }
-    const shown = shownT();
-    if (hdOn()) hdSample(shown, cur);
+    const shown = shownT(), W = her();
+    if (hdOn() && !W) hdSample(shown, cur);
     else { samplePose(state.move, shown, cur, sampleOpts()); cur.rolls = undefined; cur.part = undefined; cur.arms = undefined; cur.sweep = undefined; }
-    lagSample(shownT(HD_LAG), curLag);
-    blendSeam(cur, curLag);
-    blendCarry(cur, dt, curLag);
+    if (!W) lagSample(shownT(HD_LAG), curLag);
+    blendSeam(cur, W ? undefined : curLag);
+    blendCarry(cur, dt, W ? undefined : curLag);
 
     // The view follows the dancer's travel across the floor, but not the jumps. When he is somewhere else at once (another
     // move or part, or a travelling one again from its start) he keeps his place in the picture, and the view settles from there.
@@ -1244,10 +1558,15 @@ function start() {
     }
     const look = LOOKS[state.look];
     // The flags fly on the time the picture is drawn, so they rest with a paused, unchanging view and never jump.
-    if (hdSet && hdOn()) { windT += dt; hdSet.update(cam, windT, target); }
-    key.position.fromArray(look.key[2]).add(new T.Vector3(target.x, 0, target.z));
+    if (inFort()) {
+      const resting = state.hold > 0 || state.follow && state.fs !== null && state.fs.kind !== 'dance', b = FL.beatAt(state.move, state.t), way = viewPath();
+      cam.updateMatrixWorld();
+      fort!.update(cam, target, { path: way.p, name: `${state.move.id}|${L.id}|${state.mirror}`, x: cur.pel.x, z: cur.pel.z, lift: Math.min(...cur.side.flatMap(q => [q.an.y - 0.09, q.to.y - 0.03])), beat: resting ? null : b, len: b.len,
+        dt, danced: state.playing && !held ? dt * state.speed : 0 });
+    } else if (hdSet && hdOn()) { windT += dt; hdSet.update(cam, windT, target); }
+    (inFort() ? key.position.copy(fort!.keyFrom) : key.position.fromArray(look.key[2])).add(new T.Vector3(target.x, 0, target.z));
     key.target.position.set(target.x, 0.7, target.z);
-    if (hdOn() && look.rim) {
+    if (hdOn() && !inFort() && look.rim) {
       // HD: the sky catches his outline from behind, whichever way the camera looks. It lights him only (the second pass).
       const bx = target.x - cam.position.x, bz = target.z - cam.position.z, bl = Math.hypot(bx, bz) || 1;
       rim.position.set(target.x + (4 * bx - 1.5 * bz) / bl, 3.2, target.z + (4 * bz + 1.5 * bx) / bl);
@@ -1256,10 +1575,11 @@ function start() {
 
     const TR = state.trails;
     if (!tracks) { tracks = buildTracks(state.move, sampleOpts()); keyTimes = keysInLoop().map(k => k.t); }
-    const HD = hdOn(), tr = HD ? hdTrail! : trail, kg = HD ? hdKeys! : keyGhosts;
+    const HD = hdOn(), G = herLists[hers.who], tr = W ? G!.trail : HD ? hdTrail! : trail, kg = W ? G!.keys : HD ? hdKeys! : keyGhosts;
     if (TR.after) tr.update(state.t);
     if (TR.poses || TR.next) kg.update(state.t, keyTimes, TR.poses, TR.next);
-    if (HD) { hd!.apply(cur, curLag); hd!.glint(cam); hd!.shadeFeet(); } else figure.apply(cur, curLag);
+    if (W) dress(W, shown);
+    else if (HD) { hd!.apply(cur, curLag); hd!.glint(cam); hd!.shadeFeet(); } else figure.apply(cur, curLag);
     if (TR.ribbons) ribbons.update(tracks, state.t, state.loop, state.parts);
     footprints.bold = hdOn();
     if (TR.prints || TR.next) footprints.update(tracks, state.t, TR.prints, TR.next, look.lr);
@@ -1268,7 +1588,7 @@ function start() {
     renderer.setClearColor(bgColor, 1);
     renderer.clear();
     renderer.shadowMap.needsUpdate = true;
-    const rimOnHim = hdOn() && !!look.rim;
+    const rimOnHim = hdOn() && !inFort() && !!look.rim;
     if (rimOnHim) rim.intensity = 0;      // the terrace keeps its own light, not one that turns with the camera
     cam.layers.set(0);
     renderer.render(scene, cam);
@@ -1310,7 +1630,7 @@ function start() {
   const speedCheck = { last: 0, gaps: [] as number[], done: false };
   function checkSpeed(now: number) {
     const c = speedCheck;
-    if (c.done || lookPicked || !hdOn() || !state.playing || document.hidden || !pace.done) { c.last = 0; return; }
+    if (c.done || hers.on || lookPicked || state.look !== 'hd' || !hdOn() || !state.playing || document.hidden || !pace.done) { c.last = 0; return; }
     if (c.last && now - c.last < 250) c.gaps.push(now - c.last);       // a longer gap is a pause, not a slow frame
     c.last = now;
     if (c.gaps.length < 150) return;
@@ -1318,17 +1638,18 @@ function start() {
     const g = c.gaps.slice(30).sort((a, b) => a - b);
     if (g[g.length >> 1] <= 55) return;
     try { localStorage.setItem('hopak-hd-slow', '1'); } catch (err) { /* optional */ }
-    hdSlowHere = true; wantHD = false; state.look = 'folk';
+    hdSlowHere = true; wanted = null; state.look = 'folk';
     applyLook();
     $('lookNote').textContent += '. Moscow 1965 ran slowly here, so Costume is on; tap Moscow 1965 to use it anyway.';
-    flashHDTag('Slow here: Costume is on', 5000);
+    showCard('', 'Costume is on', 'Moscow 1965 ran too slowly here', '', null);
+    loadTimer = window.setTimeout(hideCard, 6000);
   }
 
   setMove(state.move);
   setPlaying(state.playing);
-  if (!lookPicked) wantHD = hdSuits();
+  if (!lookPicked && hdSuits()) wanted = 'hd';
   applyLook();
-  if (wantHD) loadHD();
+  if (wanted) loadPlace(wanted);
   showTrails();
   // For the still-picture script: jump the camera to where it is heading, so that slow software rendering cannot leave it part way.
   const snapView = () => { view.az = view.taz; view.pol = view.tpol; view.zoom = view.tzoom; snapTarget = true; };
@@ -1341,9 +1662,9 @@ function start() {
   const followAt = (mi: number, sec: number) => {
     if (!state.follow) { state.follow = true; $('follow').setAttribute('aria-pressed', 'true'); showMusic(); }
     setPlaying(false);
-    const fs = FL.startAt(MOVES, mi, state.speed);
-    FL.step(MOVES, fs, sec, state.speed);
-    state.fs = fs; followStepping = true; setMove(MOVES[fs.mi]); followStepping = false; syncFollow(); snapTarget = true;
+    const fs = FL.startAt(list(), mi, state.speed);
+    FL.step(list(), fs, sec, state.speed);
+    state.fs = fs; followStepping = true; setMove(list()[fs.mi]); followStepping = false; syncFollow(); snapTarget = true;
   };
   const followMusic = (mi: number, sec: number) => {
     const ev: Parameters<typeof renderOffline>[0] = [];
@@ -1351,7 +1672,7 @@ function start() {
     return renderOffline(ev, sec).then(buf => ({ buf, ev }));
   };
   (window as unknown as { __hopak: unknown }).__hopak = { title, state, figure, setQaCam: (c: typeof qaCam) => { qaCam = c; if (!c) applyProjection(); }, music, followAt, followMusic, setFilm, goTo, snapView, setTrails, setMove: (id: string) => setMove(MOVES.find(m => m.id === id) ?? MOVES[0]),
-    pose: cur, seam: (on: boolean) => { seamOn = on; }, hd: () => hd, renderer, cam,
+    hers, women, pickStep, leaveHers: () => leaveHers(hers.his.move), pose: cur, seam: (on: boolean) => { seamOn = on; }, hd: () => hd, fort: () => fort, pickLook, setNight, setCompany, renderer, cam,
     sample: (t: number) => { samplePose(state.move, t, ghostPose, sampleOpts()); return ghostPose; },
     sampleHD: (t: number) => { hdSample(t, ghostPose); return ghostPose; } };
   requestAnimationFrame(frame);
@@ -1369,6 +1690,7 @@ function noViewer() {
     <button type="button" class="btn" id="failCredits">Credits</button>
     <button type="button" class="btn" id="failTitle">Title screen</button></span></span>`;
   const film = initFilm(app, on => title.rest(on));
+  $('boot').remove();
   const title = initTitle(app, TOTAL_MOVES, () => $('failRetry').focus({ preventScroll: true }), () => film.open());
   $('failRetry').addEventListener('click', () => location.reload());
   $('failFilm').addEventListener('click', () => film.open());
