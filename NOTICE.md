@@ -37,6 +37,11 @@ the Lenin Hills with Moscow behind it) is 3D art made for the app in Blender.
 Its meshes, rig and pictures are in `src/hd/assets/` and `src/hd/rig.json`.
 They are part of the app and covered by `LICENSE` like the rest of it.
 
+So are the Fortress look (the log fortress above the river, by day's end and
+by night) and the two women who dance there, Zlata and Kalyna, with their
+clothes and their steps: made for the app in Blender and by its own tools.
+Their files are in `src/fort/assets/`.
+
 ## Public-domain sources
 
 The Moscow 1965 dancer's head started from the MakeHuman base mesh and its
@@ -46,7 +51,9 @@ public domain under CC0 1.0
 (<https://creativecommons.org/publicdomain/zero/1.0/>); MakeHuman's credits
 include Manuel Bastioni, Data Collection AB, Joel Palmius and Jonas
 Hauquier. CC0 asks for no credit; it is given here as thanks. The head was
-then reshaped, painted and fitted to the app's dancer.
+then reshaped, painted and fitted to the app's dancer. The two women's bodies
+and heads started from the same base mesh and targets, and their skin from the
+same texture.
 
 ## Third-party software
 

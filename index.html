@@ -29,12 +29,13 @@
 <link rel="code-repository" href="https://github.com/VibezZzCoder/hopak-trainer">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Hopak Trainer","applicationCategory":"EducationalApplication","author":{"@type":"Person","name":"Edwin RodMen","url":"https://github.com/VibezZzCoder","sameAs":["https://github.com/VibezZzCoder","https://www.youtube.com/@EdwinRodMen"]},"creator":{"@type":"Person","name":"Edwin RodMen","url":"https://github.com/VibezZzCoder"},"copyrightHolder":{"@type":"Person","name":"Edwin RodMen"},"copyrightYear":2026,"url":"https://vibezzzcoder.github.io/hopak-trainer/","license":"https://github.com/VibezZzCoder/hopak-trainer/blob/main/LICENSE","codeRepository":"https://github.com/VibezZzCoder/hopak-trainer","isAccessibleForFree":true}</script>
 <!--/credits-->
-  <script type="module" crossorigin src="./assets/index-DYF6azQh.js"></script>
-  <link rel="stylesheet" crossorigin href="./assets/index-D1sBbdXj.css">
+  <script type="module" crossorigin src="./assets/index-BAVXsDXK.js"></script>
+  <link rel="stylesheet" crossorigin href="./assets/index-DYAv8OBb.css">
 </head>
 <body>
 <!--app-->
 <div class="app">
+  <div class="boot" id="boot" role="status"><b aria-hidden="true">HOPAK</b><span>Loading the dancer…</span><i class="loadBar busy"><i></i></i></div>
   <div class="stage" id="stage">
     <canvas id="view" tabindex="0" aria-label="3D dancer. Drag to turn the view, pinch or scroll to zoom, double tap to reset the view."></canvas>
     <div class="hud" id="hud">
@@ -59,11 +60,29 @@
     </div>
     <div class="nextUp" id="nextUp" role="status" hidden></div>
     <div class="countIn" id="countIn" aria-hidden="true" hidden><b id="countNum">5</b><span class="countText"><span class="countLbl">Get ready</span><span class="countMove" id="countMove"></span></span></div>
+    <div class="load" id="load" hidden>
+      <div class="loadCard" role="status"><i class="loadPic" id="loadPic"></i>
+        <p><b id="loadName"></b><span id="loadSub"></span><i class="loadBar" id="loadBar"><i></i></i></p>
+        <button class="btn" id="loadRetry" hidden>Try again</button></div>
+    </div>
+    <div class="corner" id="corner">
+    <div class="places who" id="who">
+      <button id="whoNow" aria-expanded="false" aria-controls="whoPick"><span>Man</span><svg class="swap" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 5h11M10 1.8 13.2 5 10 8.2M14 11H3M6 7.8 2.8 11 6 14.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+      <div class="places whoPick" id="whoPick" role="group" aria-label="Who dances" hidden>
+        <button id="who-man" aria-pressed="true"><span>Man</span></button>
+        <button id="who-zlata" aria-pressed="false" aria-label="Woman: Zlata"><span>Zlata</span></button>
+        <button id="who-kalyna" aria-pressed="false" aria-label="Woman: Kalyna"><span>Kalyna</span></button>
+      </div>
+    </div>
+    <div class="places" id="places" role="group" aria-label="Where to dance">
+      <button id="place-hd" aria-pressed="false" aria-label="Dance on the terrace" title="The Lenin Hills terrace in Moscow, where the 1965 film was shot"><span>Terrace</span></button>
+      <button id="place-fort" aria-pressed="false" aria-label="Dance in the fortress" title="The fortress, with the two women"><span>Fortress</span><svg class="hour" id="placeHour" viewBox="0 0 16 16" aria-hidden="true"><path class="moon" d="M12.8 10.2A5.6 5.6 0 0 1 5.8 3.2a5.6 5.6 0 1 0 7 7z"/><g class="sun"><circle cx="8" cy="8" r="3"/><path d="M8 1.4v1.8M8 12.8v1.8M1.4 8h1.8M12.8 8h1.8M3.3 3.3l1.3 1.3M11.4 11.4l1.3 1.3M3.3 12.7l1.3-1.3M11.4 4.6l1.3-1.3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></g></svg></button>
+    </div>
+    </div>
     <div class="strip" id="strip">
       <span class="meta">
         <span class="tag" id="hlTag" hidden>Legs highlighted</span>
         <span class="tag mirrored" id="mirrorTag" hidden>Mirrored</span>
-        <span class="tag hdTag" id="hdTag" role="status" hidden></span>
         <span class="legend mini" id="miniLegend" aria-label="The dancer's left is orange, the right is teal"><i class="dot left"></i>L <i class="dot right"></i>R</span>
         <span class="beatCount" id="beatCount" title="The count: 1 to 8, one number a beat" hidden>1</span>
         <span class="clock" id="clock" hidden></span>
@@ -91,7 +110,11 @@
           <h2 id="sheetTitle">Choose a move</h2>
           <button class="btn icon" id="sheetClose" aria-label="Close the list"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 3 10 10M13 3 3 13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></button>
         </div>
-        <ol class="moveList" id="moveList"></ol>
+        <div class="tabs" role="tablist" aria-label="Which list">
+          <button class="btn" role="tab" id="tabHis" aria-selected="true" aria-controls="moveList"><i class="face" id="hisFace"></i><span>Men's moves <i class="count" id="hisCount">29</i></span></button>
+          <button class="btn" role="tab" id="tabHers" aria-selected="false" aria-controls="moveList"><i class="face" id="hersFace"></i><span>Women's moves <i class="count" id="hersCount">12</i></span></button>
+        </div>
+        <ol class="moveList" id="moveList" role="tabpanel"></ol>
         <p class="sheetNote" id="sheetNote"></p>
       </div>
     </div>
@@ -155,12 +178,17 @@
         <span class="label" id="lblLook">Look</span>
         <div class="seg looks" data-tool role="group" aria-labelledby="lblLook">
           <button class="btn" id="look-hd" data-look="hd" aria-pressed="false" title="Moscow 1965: a detailed dancer on the Lenin Hills terrace, where the 1965 film was shot; red is his left (boot, trouser stripe, cuff and sleeve bands), green his right">Moscow 1965</button>
+          <button class="btn" id="look-fort" data-look="fort" aria-pressed="false" title="Fortress: an oak dance floor above the river, with two women dancing behind him; red is his left, green his right">Fortress</button>
           <button class="btn" id="look-folk" data-look="folk" aria-pressed="true" title="Hopak costume: red boot left, green boot right">Costume</button>
           <button class="btn" id="look-studio" data-look="studio" aria-pressed="false" title="Plain mannequin on a light floor">Studio</button>
           <button class="btn" id="look-blueprint" data-look="blueprint" aria-pressed="false" title="Glowing lines on dark blue">Blueprint</button>
           <button class="btn" id="look-stage" data-look="stage" aria-pressed="false" title="Spotlit on a dark stage">Stage</button>
         </div>
         <p class="hint lookNote" id="lookNote" aria-live="polite"></p>
+        <div class="seg fortRow" id="fortRow" role="group" aria-label="In the fortress" hidden>
+          <button class="btn" id="fortWomen" aria-pressed="true" title="Show or hide the two women who dance behind him">Women dancing</button>
+          <button class="btn" id="fortNight" aria-pressed="false" title="Night, by the light of the bonfires">Night</button>
+        </div>
       </div>
       <div class="group trails extra" id="trails">
         <div class="trailsHead">
